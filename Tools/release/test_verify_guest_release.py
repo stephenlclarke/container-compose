@@ -36,8 +36,8 @@ class GuestReleaseTests(unittest.TestCase):
             "image": "ghcr.io/stephenlclarke/containerization/vminit@sha256:" + "b" * 64,
             "build": "https://github.com/stephenlclarke/containerization/actions/runs/123",
         }
-        self.rootfs = self.root / "init.rootfs.tar.gz"
-        self.rootfs.write_bytes(b"release fixture")
+        self.archive = self.root / "vminit.oci.tar"
+        self.archive.write_bytes(b"release fixture")
         self.write_pins()
 
     def write_pins(self) -> None:
@@ -48,7 +48,7 @@ class GuestReleaseTests(unittest.TestCase):
             "ref": self.ref,
             "guestRuntime": {
                 "manifestSHA256": hashlib.sha256(metadata).hexdigest(),
-                "rootfsSHA256": hashlib.sha256(self.rootfs.read_bytes()).hexdigest(),
+                "archiveSHA256": hashlib.sha256(self.archive.read_bytes()).hexdigest(),
             },
         }
         self.stack.write_text(json.dumps({"components": {"containerization": component}}))
@@ -57,7 +57,7 @@ class GuestReleaseTests(unittest.TestCase):
         self.assertEqual(verify(self.stack, self.ref, self.root), "123")
 
     def test_rejects_changed_bytes(self) -> None:
-        for name in ("guest-runtime.json", "init.rootfs.tar.gz"):
+        for name in ("guest-runtime.json", "vminit.oci.tar"):
             with self.subTest(name=name):
                 self.write_pins()
                 (self.root / name).write_bytes(b"changed")

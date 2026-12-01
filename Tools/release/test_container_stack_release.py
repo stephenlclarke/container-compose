@@ -2862,7 +2862,9 @@ github_cli() {{
         self.assertIn("verify_guest_release.py", materialize)
         self.assertNotIn("HOMEBREW_TAP_TOKEN", materialize)
         self.assertNotIn("/actions/artifacts/", materialize)
-        self.assertIn("create-vminit-oci-archive.py", materialize)
+        self.assertNotIn("create-vminit-oci-archive.py", materialize)
+        self.assertIn("vminit.oci.tar", materialize)
+        self.assertIn("--expected-digest", materialize)
         self.assertIn("validate-oci-image-layout.py", materialize)
         self.assertIn("vminit:container-compose", materialize)
         self.assertIn(

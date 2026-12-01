@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -64,7 +65,9 @@ def load_json(payload: bytes, context: str) -> dict[str, Any]:
     return value
 
 
-def validate_archive(archive_path: Path, required_references: set[str]) -> None:
+def validate_archive(
+    archive_path: Path, required_references: set[str], expected_digest: str | None = None
+) -> None:
     try:
         archive = tarfile.open(archive_path, "r:*")
     except (OSError, tarfile.TarError) as error:
@@ -285,6 +288,8 @@ def validate_archive(archive_path: Path, required_references: set[str]) -> None:
                 "archive is missing required reference(s): " + ", ".join(missing)
             )
         required_digests = {available[reference] for reference in required_references}
+        if expected_digest is not None and required_digests != {expected_digest}:
+            raise ValidationError("required references do not match the released image digest")
         if len(required_digests) > 1:
             raise ValidationError(
                 "archive required references do not resolve to one digest: "
@@ -296,19 +301,17 @@ def validate_archive(archive_path: Path, required_references: set[str]) -> None:
 
 
 def main(arguments: list[str]) -> int:
-    if len(arguments) < 2:
-        print(
-            f"usage: {Path(arguments[0]).name} OCI_ARCHIVE [REQUIRED_REFERENCE ...]",
-            file=sys.stderr,
-        )
-        return 2
-    archive = Path(arguments[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--expected-digest")
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("references", nargs="*")
+    args = parser.parse_args(arguments[1:])
     try:
-        validate_archive(archive, set(arguments[2:]))
+        validate_archive(args.archive, set(args.references), args.expected_digest)
     except ValidationError as error:
         print(
             f"container runtime init-image archive is not a complete OCI archive: "
-            f"{archive} ({error})",
+            f"{args.archive} ({error})",
             file=sys.stderr,
         )
         return 1

@@ -15,7 +15,7 @@
 ## limitations under the License.
 ##===----------------------------------------------------------------------===##
 
-"""Validate the Containerization release inputs before writing a Compose OCI archive."""
+"""Check the Containerization release inputs before staging the original OCI archive."""
 
 import argparse
 import hashlib
@@ -46,7 +46,7 @@ def verify(stack_refs: Path, ref: str, directory: Path) -> str:
     pins = component["guestRuntime"]
     for filename, key in (
         ("guest-runtime.json", "manifestSHA256"),
-        ("init.rootfs.tar.gz", "rootfsSHA256"),
+        ("vminit.oci.tar", "archiveSHA256"),
     ):
         if file_digest(directory / filename) != pins[key]:
             raise ValueError(f"{filename} does not match its reviewed SHA-256")

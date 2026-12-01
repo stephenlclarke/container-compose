@@ -1669,7 +1669,7 @@ jobs:
           authority_root="$(mktemp -d "${RUNNER_TEMP}/current-vminit.XXXXXXXX")"
           trap 'rm -rf -- "${authority_root}"' EXIT
           release="https://github.com/stephenlclarke/containerization/releases/download/guest-runtime-${CONTAINERIZATION_REF}"
-          for name in guest-runtime.json init.rootfs.tar.gz; do
+          for name in guest-runtime.json vminit.oci.tar; do
             curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
               --retry 3 --output "${authority_root}/${name}" "${release}/${name}"
           done
@@ -1678,13 +1678,10 @@ jobs:
 
           asset="container-vminit-current-${PUBLISH_SHA:0:12}-arm64.oci.tar"
           local_asset="${RUNNER_TEMP}/${asset}"
-          python3 Tools/release/create-vminit-oci-archive.py \
-            --rootfs "${authority_root}/init.rootfs.tar.gz" \
-            --output "${local_asset}" \
-            --source-url "https://github.com/stephenlclarke/containerization" \
-            --reference vminit:container-compose \
-            --reference "ghcr.io/stephenlclarke/containerization/vminit:${CONTAINERIZATION_REF}"
+          image="$(jq -er .image "${authority_root}/guest-runtime.json")"
+          mv "${authority_root}/vminit.oci.tar" "${local_asset}"
           Tools/release/validate-oci-image-layout.py \
+            --expected-digest "${image##*@}" \
             "${local_asset}" \
             vminit:container-compose \
             "ghcr.io/stephenlclarke/containerization/vminit:${CONTAINERIZATION_REF}"
