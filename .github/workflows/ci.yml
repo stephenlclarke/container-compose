@@ -228,6 +228,10 @@ jobs:
           path: container-compose
           fetch-depth: 0
 
+      - name: Verify temporary external-secret Keychain fixture
+        working-directory: container-compose
+        run: bash Tools/parity/check-compose-build-external-secret.sh --keychain-only
+
       - name: Select the stock dependency lock
         working-directory: container-compose
         run: cp Package.stock.resolved Package.resolved
@@ -249,6 +253,10 @@ jobs:
             | any(test("github.com/stephenlclarke/(container|containerization)(\\.git)?$"))
             | not
           ' "${RUNNER_TEMP}/stock-dependencies.json"
+
+      - name: Build normalizer before timed runtime tests
+        working-directory: container-compose/Tools/compose-normalizer
+        run: go build -o "${RUNNER_TEMP}/compose-normalizer" .
 
       - name: Build and test the stock runtime
         working-directory: container-compose
