@@ -6,6 +6,18 @@ if [[ "$#" -eq 0 ]]; then
   exit 64
 fi
 
+for argument in "$@"; do
+  case "$argument" in
+    --sanitize|--sanitize=*)
+      if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ||
+            -f "$HOME/.config/container-stack/pause-host-tests" ]]; then
+        printf 'SKIP: Swift sanitizer fixtures require a GitHub-hosted runner without a local pause\n' >&2
+        exit 77
+      fi
+      ;;
+  esac
+done
+
 log="${SWIFT_TEST_RESULT_LOG:-.build/swift-test.log}"
 attempts="${SWIFT_TEST_ATTEMPTS:-2}"
 tail_lines="${SWIFT_TEST_TAIL_LINES:-200}"

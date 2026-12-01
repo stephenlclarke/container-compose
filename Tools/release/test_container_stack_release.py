@@ -35,7 +35,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from Tools.ci.test_run_with_container_runtime import RunWithContainerRuntimeTest
+from Tools.ci import test_run_with_container_runtime as runtime_test_fixtures
 
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "CONTAINER_STACK_RELEASE.sh"
@@ -2780,8 +2780,7 @@ github_cli() {{
                 encoding="utf-8",
             )
             self.git(compose, "init", "--quiet")
-            self.git(compose, "config", "user.email", "test@example.com")
-            self.git(compose, "config", "user.name", "Container Test")
+            self.configure_repo(compose)
             self.git(compose, "add", ".")
             self.git(compose, "commit", "--quiet", "-m", "tagged refs")
             self.git(compose, "tag", "1.2.3")
@@ -2946,8 +2945,7 @@ github_cli() {{
                 self.run_command(
                     "git", "init", "--initial-branch=main", str(seed)
                 )
-                self.git(seed, "config", "user.name", "Release Test")
-                self.git(seed, "config", "user.email", "release-test@example.invalid")
+                self.configure_repo(seed)
                 marker = seed / "revision"
                 marker.write_text("local\n", encoding="utf-8")
                 self.git(seed, "add", "revision")
@@ -2969,13 +2967,7 @@ github_cli() {{
 
             compose = root / "container-compose"
             self.run_command("git", "init", "--initial-branch=main", str(compose))
-            self.git(compose, "config", "user.name", "Release Test")
-            self.git(
-                compose,
-                "config",
-                "user.email",
-                "release-test@example.invalid",
-            )
+            self.configure_repo(compose)
             manifest = compose / "Tools" / "release" / "stack-refs.json"
             manifest.parent.mkdir(parents=True)
             manifest.write_text(
@@ -3147,6 +3139,7 @@ github_cli() {{
                 encoding="utf-8",
             )
             self.run_command("git", "-C", str(compose), "init", "-b", "main")
+            self.configure_repo(compose)
             self.run_command("git", "-C", str(compose), "add", ".")
             self.run_command(
                 "git",
@@ -3288,6 +3281,7 @@ github_cli() {{
                 manifest.parent / "write-sha256-sidecar.py",
             )
             self.run_command("git", "-C", str(compose), "init", "-b", "main")
+            self.configure_repo(compose)
             self.run_command("git", "-C", str(compose), "add", ".")
             self.run_command(
                 "git",
@@ -11119,7 +11113,7 @@ gh() {
         config_variant: str | None = None,
         qualified_reference: str = "ghcr.io/owner/containerization/vminit:ref",
     ) -> None:
-        RunWithContainerRuntimeTest.create_oci_archive(
+        runtime_test_fixtures.RunWithContainerRuntimeTest.create_oci_archive(
             path,
             "vminit:container-compose",
             config_variant=config_variant,
