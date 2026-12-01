@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -31,7 +32,8 @@ import compose_release as release
 import benchmark_evidence as benchmark
 
 
-SOURCE = 'a' * 40
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
 Q = 'b' * 40
 
 
@@ -114,14 +116,15 @@ class ComposeReleaseTests(unittest.TestCase):
         self.put('signed-candidate.json', signed)
         rows = [{'status': 0} for _ in range(67)]
         full = {'passed': True, 'runtime_tests': 27, 'parity_cases': 66, 'rows': rows}
-        for index, row in enumerate(rows):
-            name = 'runtime-suite' if index == 0 else f'docker-compose-case-{index}-parity'
+        cases = [('runtime-suite', release.digest(ROOT / 'Tests/ComposeRuntimeTests/ComposeRuntimeSmokeTests.swift'))]
+        cases.extend((item['target'], item['script_sha256']) for item in release.full_suite.inventory(ROOT))
+        for row, (name, source_hash) in zip(rows, cases, strict=True):
             row.update(fixture=name, seconds=1.0)
             log = self.evidence / 'full-suite' / (name + '.log')
             log.parent.mkdir(exist_ok=True)
             log.write_text('assertions passed\n')
             self.put('full-suite/' + name + '.json', {
-                'name': name, 'status': 0, 'source_sha256': 'c' * 64,
+                'name': name, 'status': 0, 'source_sha256': source_hash,
                 'log': str(log.relative_to(self.evidence)), 'log_sha256': release.digest(log)})
         self.put('full-suite/acceptance.json', full)
         self.put('full-suite-cleared.json', {'verified_under_exclusive_lease': True})
@@ -282,6 +285,25 @@ class ComposeReleaseTests(unittest.TestCase):
             received = bundle.rename(self.base / 'received')
             self.assertEqual(producer.revalidate_benchmark_reference(received, image), reference)
 
+    def test_duplicate_success_cannot_replace_a_required_case(self) -> None:
+        full = self.receipts['full-suite/acceptance.json']
+        full['rows'][-1] = full['rows'][0].copy()
+        self.put('full-suite/acceptance.json', full)
+        live = self.receipts['live.json']
+        live['original_full_suite'] = full
+        self.put('live.json', live)
+        acceptance = self.receipts['acceptance.json']
+        acceptance['live_sha256'] = release.digest(self.evidence / 'live.json')
+        self.put('acceptance.json', acceptance)
+        with self.assertRaisesRegex(RuntimeError, 'case inventory'):
+            release.admit(self.evidence)
+
+    def test_changed_case_source_is_not_admitted(self) -> None:
+        name = 'full-suite/runtime-suite.json'
+        self.put(name, {**self.receipts[name], 'source_sha256': 'c' * 64})
+        with self.assertRaisesRegex(RuntimeError, 'source differs.*runtime-suite'):
+            release.admit(self.evidence)
+
     def test_case_log_cannot_resolve_outside_transferred_evidence(self) -> None:
         name = 'runtime-suite'
         case = self.receipts[f'full-suite/{name}.json']
@@ -348,7 +370,10 @@ class ComposeReleaseTests(unittest.TestCase):
             return {'asset': str(asset), 'sha256': release.digest(asset),
                     'releaseId': 42, 'assetId': published['assets'][name]['assetId']}
         commands = []
+        real_run = subprocess.run
         def run(command: list[str], **kwargs: object) -> object:
+            if command[0] == 'git':
+                return real_run(command, **kwargs)
             commands.append(command)
             if command[0] == '/usr/bin/ditto':
                 self.assertEqual(command[1:3], ['-x', '-k'])
