@@ -30,7 +30,7 @@
 #   DOCKER_COMPOSE     Docker Compose command to compare with. Defaults to
 #                      "docker compose" when available, otherwise docker-compose.
 #
-# This script is intentionally local-only and is not part of CI. It compares
+# This script runs without a container engine in hosted CI. It compares
 # the Docker Compose V2 command/help surface with container-compose, including
 # root management commands, bridge management commands, and long options for
 # every documented command. Known intentional differences are read from
@@ -361,7 +361,7 @@ lines = [
     f"- Skipped Docker help surfaces: `{len(skipped_help_surfaces)}`",
     f"- Allowlist: `{allowlist_path.relative_to(pathlib.Path.cwd()) if allowlist_path.is_relative_to(pathlib.Path.cwd()) else allowlist_path}`",
     "",
-    "This local-only report compares command names and long option names. It intentionally ignores prose wrapping, support-colour annotations, and description text.",
+    "This report compares command names and long option names. It intentionally ignores prose wrapping, support-colour annotations, and description text.",
     "",
 ]
 
@@ -411,7 +411,7 @@ print(f"Docker Compose CLI surface parity passed with {len(known)} documented di
 PY
 }
 
-# Run the local-only CLI surface parity check.
+# Compare the two CLI surfaces.
 main() {
     parse_args "$@"
     detect_docker_compose
