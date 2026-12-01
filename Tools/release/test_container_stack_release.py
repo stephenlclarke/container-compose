@@ -35,7 +35,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from Tools.ci.test_run_with_container_runtime import RunWithContainerRuntimeTest
+from Tools.ci import test_run_with_container_runtime as runtime_test_fixtures
 
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "CONTAINER_STACK_RELEASE.sh"
@@ -11113,7 +11113,7 @@ gh() {
         config_variant: str | None = None,
         qualified_reference: str = "ghcr.io/owner/containerization/vminit:ref",
     ) -> None:
-        RunWithContainerRuntimeTest.create_oci_archive(
+        runtime_test_fixtures.RunWithContainerRuntimeTest.create_oci_archive(
             path,
             "vminit:container-compose",
             config_variant=config_variant,
