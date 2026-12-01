@@ -253,6 +253,9 @@ When installed correctly, `container help` lists `compose` under `PLUGINS`.
 
 ## Documentation
 
+Live runtime tests can register or stop macOS services. Their harnesses require
+GitHub-hosted Actions; a local or self-hosted release runner cannot supply this evidence.
+
 The shell-hardening and temporary Keychain fixtures run only on GitHub-hosted
 Actions. Local and self-hosted runs skip them. The native-loader regression
 checks the launcher guard without loading a library; the live injection
