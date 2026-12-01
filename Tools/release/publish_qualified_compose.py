@@ -212,7 +212,7 @@ class ProductionOperations:
     def _admission(self, sha: str) -> dict:
         self.verify_inputs()
         p, m = self.plan, self.manifest
-        accepted = self._libraries['release'].admit(directory(m['qualification']))
+        accepted = self._libraries['release'].admit(directory(m['qualification']), product_repo=self.source_repo)
         authority = json.loads(finalizer.read(regular(m['finalizationAuthority'])))
         request = json.loads(finalizer.read(regular(m['finalizationRequest'])))
         notary = json.loads(finalizer.read(regular(m['finalizationNotary'])))
