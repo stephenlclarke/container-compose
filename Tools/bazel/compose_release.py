@@ -33,6 +33,7 @@ import sys
 import zipfile
 
 import benchmark_evidence
+import full_suite
 from artifacts.release_asset import fetch, publish_assets, read_lock
 
 REPOSITORY = 'stephenlclarke/container-compose'
@@ -380,7 +381,29 @@ def verify_lower_assets(evidence: Path, receipt: dict) -> None:
             raise RuntimeError('Lower published artifact differs from its release pin: ' + name)
 
 
-def admit(evidence: Path) -> dict:
+def verify_case_sources(evidence: Path, rows: list[dict], source: str, product_repo: Path) -> None:
+    """Read only committed blobs. Never execute a test recipe during admission."""
+    def blob(relative: str) -> bytes:
+        result = subprocess.run(['git', '--no-replace-objects', '-C', str(product_repo),
+                                 'cat-file', 'blob', source + ':' + relative],
+                                capture_output=True, timeout=15)
+        if result.returncode:
+            raise RuntimeError('Exact Compose case source is unavailable: ' + source + ':' + relative)
+        return result.stdout
+
+    scripts = full_suite.parity_scripts(blob('Makefile').decode())
+    scripts['runtime-suite'] = 'Tests/ComposeRuntimeTests/ComposeRuntimeSmokeTests.swift'
+    names = [row.get('fixture') for row in rows]
+    if len(names) != len(scripts) or not all(isinstance(n, str) for n in names) or set(names) != set(scripts):
+        raise RuntimeError('Original parity case inventory differs from the candidate commit')
+    for name, path in scripts.items():
+        case = read(bundle_file(evidence, 'full-suite/' + name + '.json'))
+        if (case.get('name') != name or case.get('status') != 0
+                or case.get('source_sha256') != hashlib.sha256(blob(path)).hexdigest()):
+            raise RuntimeError('Original parity case source differs from the candidate commit: ' + name)
+
+
+def admit(evidence: Path, *, product_repo: Path = Path(__file__).resolve().parents[2]) -> dict:
     acceptance = read(evidence / 'acceptance.json')
     source = acceptance.get('source')
     if (acceptance.get('schema') != 1 or acceptance.get('target') != 'compose-only-qualify'
@@ -451,6 +474,7 @@ def admit(evidence: Path) -> dict:
             or set(live.get('benchmarks', {})) != {
                 '1-services-up', '1-services-down', '3-services-up', '3-services-down'}):
         raise RuntimeError('Original runtime/parity suite or matched benchmark is incomplete')
+    verify_case_sources(evidence, full['rows'], source, product_repo)
     for measurement in live['benchmarks'].values():
         if measurement.get('passed') is not True or any(
                 len(measurement['lanes'][lane]['raw_seconds']) != 7

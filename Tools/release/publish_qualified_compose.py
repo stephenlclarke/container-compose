@@ -212,7 +212,7 @@ class ProductionOperations:
     def _admission(self, sha: str) -> dict:
         self.verify_inputs()
         p, m = self.plan, self.manifest
-        accepted = self._libraries['release'].admit(directory(m['qualification']))
+        accepted = self._libraries['release'].admit(directory(m['qualification']), product_repo=self.source_repo)
         authority = json.loads(finalizer.read(regular(m['finalizationAuthority'])))
         request = json.loads(finalizer.read(regular(m['finalizationRequest'])))
         notary = json.loads(finalizer.read(regular(m['finalizationNotary'])))
@@ -238,7 +238,8 @@ class ProductionOperations:
         finalizer.legal_files(regular(m['legalClosure']), p['legalClosureSHA256'], accepted,
                               json.loads(original[finalizer.BUILD_INFO][0]), p['releaseTag'])
         qassets = self._libraries['q_assets'].revalidate(Path(m['qualification']) / 'q-assets',
-                                                       self._libraries['qualification'].q_modules()['hashes'])
+                                                       self._libraries['qualification'].q_modules()['hashes'],
+                                                       transferred=True)
         self.runtime_payload = qassets['provenance']['runtime']['payload']
         q_module = self._libraries['q_assets']
         locks = {name: q_module.read_lock(q_module.LOCKS / (name + '.lock.json'))

@@ -148,20 +148,26 @@ def record_image_volume_mounts(project: str, destination: Path,
                         'container_ids': sorted(ids), 'volumes': sorted(set(volumes))})
 
 
-def inventory(root: Path = ROOT) -> list[dict]:
-    text = (root / 'Makefile').read_text()
+def parity_scripts(text: str) -> dict[str, str]:
     match = re.search(r'^DOCKER_COMPOSE_PARITY_TARGETS := \\\n((?:[^\n]*\n)+?)\n', text, re.M)
     if match is None:
         raise RuntimeError('Original Docker Compose parity inventory is missing')
     targets = [row.strip().removesuffix('\\').strip() for row in match[1].splitlines()]
     if len(targets) != 66 or len(set(targets)) != 66:
         raise RuntimeError('Original Docker Compose parity inventory changed without review')
-    result = []
+    scripts = {}
     for target in targets:
         if not re.fullmatch(r'docker-compose-[a-z0-9-]+-parity', target):
             raise RuntimeError('Unexpected original parity target: ' + target)
         suffix = target.removeprefix('docker-compose-').removesuffix('-parity')
-        script = root / 'Tools/parity' / ('check-compose-' + suffix + '.sh')
+        scripts[target] = 'Tools/parity/check-compose-' + suffix + '.sh'
+    return scripts
+
+
+def inventory(root: Path = ROOT) -> list[dict]:
+    result = []
+    for target, relative in parity_scripts((root / 'Makefile').read_text()).items():
+        script = root / relative
         if not script.is_file():
             raise RuntimeError('Original parity script is missing: ' + str(script))
         script_text = script.read_text()
