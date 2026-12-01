@@ -1543,8 +1543,8 @@ services:
 
 func TestNormalizeServicePreservesCPUPercent(t *testing.T) {
 	service := normalizeService(types.ServiceConfig{
-		Name:       "api",
-		CPUPercent: 12.5,
+		Name:          "api",
+		ContainerSpec: types.ContainerSpec{CPUPercent: 12.5},
 	}, nil)
 
 	if service.CPUPercent != 12.5 {
@@ -1554,11 +1554,13 @@ func TestNormalizeServicePreservesCPUPercent(t *testing.T) {
 
 func TestNormalizeServicePreservesLegacyLoggingFields(t *testing.T) {
 	service := normalizeService(types.ServiceConfig{
-		Name:      "api",
-		Image:     "nginx:alpine",
-		LogDriver: "local",
-		LogOpt: map[string]string{
-			"mode": "non-blocking",
+		Name: "api",
+		ContainerSpec: types.ContainerSpec{
+			Image:     "nginx:alpine",
+			LogDriver: "local",
+			LogOpt: map[string]string{
+				"mode": "non-blocking",
+			},
 		},
 	}, nil)
 
@@ -1572,13 +1574,15 @@ func TestNormalizeServicePreservesLegacyLoggingFields(t *testing.T) {
 
 func TestNormalizeServicePreservesLosslessStructuredLogging(t *testing.T) {
 	service := normalizeService(types.ServiceConfig{
-		Name:  "api",
-		Image: "nginx:alpine",
-		Logging: &types.LoggingConfig{
-			Driver: "example/provider",
-			Options: types.Options{
-				"cache-disabled": "true",
-				"custom":         "value=with=equals",
+		Name: "api",
+		ContainerSpec: types.ContainerSpec{
+			Image: "nginx:alpine",
+			Logging: &types.LoggingConfig{
+				Driver: "example/provider",
+				Options: types.Options{
+					"cache-disabled": "true",
+					"custom":         "value=with=equals",
+				},
 			},
 		},
 	}, nil)
@@ -1596,9 +1600,8 @@ func TestNormalizeServicePreservesLosslessStructuredLogging(t *testing.T) {
 
 func TestNormalizeServiceEncodesExplicitEmptyLoggingDriver(t *testing.T) {
 	service := normalizeService(types.ServiceConfig{
-		Name:    "api",
-		Image:   "nginx:alpine",
-		Logging: &types.LoggingConfig{},
+		Name:          "api",
+		ContainerSpec: types.ContainerSpec{Image: "nginx:alpine", Logging: &types.LoggingConfig{}},
 	}, nil)
 
 	encoded, err := json.Marshal(service)
@@ -1612,9 +1615,8 @@ func TestNormalizeServiceEncodesExplicitEmptyLoggingDriver(t *testing.T) {
 
 func TestNormalizeServicePreservesLegacyVolumeDriver(t *testing.T) {
 	service := normalizeService(types.ServiceConfig{
-		Name:         "api",
-		Image:        "nginx:alpine",
-		VolumeDriver: "local",
+		Name:          "api",
+		ContainerSpec: types.ContainerSpec{Image: "nginx:alpine", VolumeDriver: "local"},
 	}, nil)
 
 	if service.VolumeDriver != "local" {
