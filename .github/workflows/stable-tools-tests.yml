@@ -1,0 +1,30 @@
+name: Stable release tool tests
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/stable-tools-tests.yml'
+      - 'Makefile'
+      - 'Tools/release/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/stable-tools-tests.yml'
+      - 'Makefile'
+      - 'Tools/release/**'
+
+permissions:
+  contents: read
+
+jobs:
+  release-tools:
+    if: github.repository == 'stephenlclarke/container-compose'
+    name: Test stable release tools
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Test promotion and restoration with fixtures
+        run: make bazel-compose-stable-tools-test
