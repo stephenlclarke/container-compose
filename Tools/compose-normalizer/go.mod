@@ -1,6 +1,6 @@
 module github.com/stephenlclarke/container-compose/Tools/compose-normalizer
 
-go 1.26.8
+go 1.27.4
 
 require (
 	github.com/DefangLabs/secret-detector v1.1.0
