@@ -446,9 +446,12 @@ def fetch_assets(evidence: Path, helpers: dict[str, str],
     return result
 
 
-def revalidate(evidence: Path, helpers: dict[str, str]) -> dict:
-    """Recover using exactly the already downloaded bytes, without network access."""
-    result = json.loads((evidence / 'q-assets.json').read_text())
+def revalidate(evidence: Path, helpers: dict[str, str], *, transferred: bool = False) -> dict:
+    """Recheck the pinned files. A transferred receipt records its original location."""
+    inventory = evidence / 'q-assets.json'
+    if evidence.is_symlink() or inventory.is_symlink() or not inventory.is_file():
+        raise RuntimeError('Missing or aliased Q asset inventory')
+    result = json.loads(inventory.read_text())
     if result.get('schema') != 1 or result.get('qualified_container_source') != Q:
         raise RuntimeError('Q asset recovery receipt has a different source')
     assets = result.get('assets', {})
@@ -456,13 +459,23 @@ def revalidate(evidence: Path, helpers: dict[str, str]) -> dict:
     if set(assets) != set(NAMES) or set(releases) != set(NAMES):
         raise RuntimeError('Q asset recovery receipt omitted a product')
     locks = {name: read_lock(LOCKS / (name + '.lock.json')) for name in NAMES}
+    original_roots = set()
     for name in NAMES:
         path = evidence / name / NAMES[name]
         row = assets[name]
         lock = locks[name]
         receipt_path = evidence / name / 'fetch-receipt.json'
+        if path.parent.is_symlink() or receipt_path.is_symlink() or not receipt_path.is_file():
+            raise RuntimeError('Missing or aliased Q asset fetch receipt: ' + name)
         receipt = json.loads(receipt_path.read_text())
-        if (row.get('path') != str(path) or path.is_symlink() or not path.is_file()
+        # Source paths are evidence, not addresses to open on the receiving machine.
+        recorded = row.get('path')
+        origin = Path(recorded) if isinstance(recorded, str) else Path()
+        original_roots.add(origin.parent.parent)
+        if (not origin.is_absolute() or '..' in origin.parts or str(origin) != recorded
+                or origin.parts[-2:] != (name, NAMES[name])
+                or (not transferred and recorded != str(path))
+                or path.is_symlink() or not path.is_file()
                 or row.get('sha256') != lock['sha256'] or row['sha256'] != digest(path)
                 or row.get('fetch_receipt_sha256') != digest(receipt_path)
                 or (releases[name]['repository'], releases[name]['target_commit'], releases[name]['tag'])
@@ -470,8 +483,10 @@ def revalidate(evidence: Path, helpers: dict[str, str]) -> dict:
                 or (receipt.get('repository'), receipt.get('targetCommit'), receipt.get('tag'),
                     receipt.get('sha256'), receipt.get('asset'), receipt.get('lockSHA256'))
                    != (lock['repository'], lock['targetCommit'], lock['tag'], lock['sha256'],
-                       str(path), digest(LOCKS / (name + '.lock.json')))):
+                       recorded, digest(LOCKS / (name + '.lock.json')))):
             raise RuntimeError('Downloaded Q asset changed during recovery: ' + name)
+    if len(original_roots) != 1:
+        raise RuntimeError('Downloaded Q assets do not share one source inventory')
     if releases['runtime']['tag'] != releases['provenance']['tag']:
         raise RuntimeError('Released Q sidecar belongs to a different runtime release')
     bundle = json.loads((evidence / 'provenance' / NAMES['provenance']).read_text())
