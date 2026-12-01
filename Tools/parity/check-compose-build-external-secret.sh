@@ -368,9 +368,9 @@ check_container_live() {
 main() {
     parse_args "$@"
     if [[ "$CONTAINER_COMPOSE_LIVE" == 1 || "$KEYCHAIN_ONLY" == 1 ]]; then
-        if [[ "$OSTYPE" == darwin* && "${RUNNER_ENVIRONMENT:-}" != github-hosted &&
+        if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ||
             -f "$HOME/.config/container-stack/pause-host-tests" ]]; then
-            warning 'SKIP: temporary Keychain fixture paused on this Mac'
+            warning 'SKIP: temporary Keychain fixture requires a GitHub-hosted runner without a local pause'
             return 77
         fi
     fi

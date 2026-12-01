@@ -253,6 +253,11 @@ When installed correctly, `container help` lists `compose` under `PLUGINS`.
 
 ## Documentation
 
+The shell-hardening and temporary Keychain fixtures run only on GitHub-hosted
+Actions. Local and self-hosted runs skip them. The native-loader regression
+checks the launcher guard without loading a library; the live injection
+fixture is disabled everywhere.
+
 - [Container developer API collection](https://stephenlclarke.github.io/api/): browse the unified documentation for `container-engine-api`, `container`, `containerization`, `container-k8s`, `container-builder-shim`, `container-compose`, and `devcontainer`.
 - [container-compose API reference](https://stephenlclarke.github.io/api/container-compose/): browse the Compose plugin API reference generated from the Swift source.
 - [INSTALL.md](docs/guides/INSTALL.md): install, upgrade, verify, uninstall, recover bad installs, and diagnose runtime issues.

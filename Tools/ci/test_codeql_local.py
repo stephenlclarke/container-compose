@@ -201,11 +201,11 @@ def authenticated_analysis(artifact_root: Path) -> object:
     )
 
 
-skip_paused_mac_fixture = unittest.skipIf(
-    sys.platform == "darwin"
-    and os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
-    and (Path.home() / ".config/container-stack/pause-host-tests").is_file(),
-    "Shell-hardening fixture paused on this Mac",
+skip_paused_mac_fixture = unittest.skipUnless(
+    os.environ.get("GITHUB_ACTIONS") == "true"
+    and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    and not (Path.home() / ".config/container-stack/pause-host-tests").is_file(),
+    "Shell-hardening fixture requires a GitHub-hosted runner without a local pause",
 )
 
 
