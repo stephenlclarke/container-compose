@@ -238,7 +238,8 @@ class ProductionOperations:
         finalizer.legal_files(regular(m['legalClosure']), p['legalClosureSHA256'], accepted,
                               json.loads(original[finalizer.BUILD_INFO][0]), p['releaseTag'])
         qassets = self._libraries['q_assets'].revalidate(Path(m['qualification']) / 'q-assets',
-                                                       self._libraries['qualification'].q_modules()['hashes'])
+                                                       self._libraries['qualification'].q_modules()['hashes'],
+                                                       transferred=True)
         self.runtime_payload = qassets['provenance']['runtime']['payload']
         q_module = self._libraries['q_assets']
         locks = {name: q_module.read_lock(q_module.LOCKS / (name + '.lock.json'))

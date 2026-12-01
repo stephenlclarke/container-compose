@@ -7,6 +7,8 @@ on:
       - '.github/workflows/qualified-release-evidence.yml'
       - 'Tools/bazel/compose_release.py'
       - 'Tools/bazel/qualify_local.py'
+      - 'Tools/bazel/q_assets.py'
+      - 'Tools/bazel/test_q_assets.py'
       - 'Tools/bazel/test_compose_release.py'
       - 'Tools/bazel/artifacts/q-assets/**'
       - 'Tools/bazel/artifacts/release_asset.py'
@@ -30,6 +32,8 @@ jobs:
           persist-credentials: false
       - name: Verify release admission and rejection fixtures
         run: python3 -m unittest discover -v -s Tools/bazel -p test_compose_release.py
+      - name: Verify transferred dependency bytes and provenance
+        run: python3 -m unittest discover -v -s Tools/bazel -p test_q_assets.py
       - name: Verify stable finalization, publication and recovery fixtures
         working-directory: Tools/release
         run: python3 -m unittest -v test_finalize_qualified_compose test_publish_qualified_compose test_stable_compose_controller
