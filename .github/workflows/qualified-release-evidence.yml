@@ -6,6 +6,7 @@ on:
     paths: &inputs
       - '.github/workflows/qualified-release-evidence.yml'
       - 'Tools/bazel/compose_release.py'
+      - 'Tools/bazel/qualify_local.py'
       - 'Tools/bazel/test_compose_release.py'
       - 'Tools/bazel/artifacts/q-assets/**'
       - 'Tools/bazel/artifacts/release_asset.py'

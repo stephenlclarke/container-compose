@@ -322,12 +322,24 @@ def admit_benchmark_reference(evidence: Path, image: str) -> dict:
     lock = read_lock(BENCHMARK_LOCK)
     receipt = cached_fetch(BENCHMARK_LOCK, BENCHMARK_CACHE)
     asset = Path(receipt['asset'])
-    document = json.loads(asset.read_text())
+    baseline = Path('benchmark-baseline') / lock['asset']
+    directory = evidence / baseline.parent
+    if directory.is_symlink():
+        raise RuntimeError('Benchmark baseline directory must not be a link')
+    directory.mkdir(exist_ok=True)
+    retained = evidence / baseline
+    if not retained.exists() and not retained.is_symlink():
+        with asset.open('rb') as source, retained.open('xb') as target:
+            shutil.copyfileobj(source, target)
+    retained = compose_release.bundle_file(evidence, str(baseline))
+    if sha(retained) != lock['sha256']:
+        raise RuntimeError('Transferred benchmark baseline differs from the release pin')
+    document = json.loads(retained.read_text())
     workload = benchmark_evidence.workload(image)
     environment = benchmark_environment()
     benchmark_evidence.validate_reference(document, workload, environment)
     result = {'schema': 1, 'lock_sha256': sha(BENCHMARK_LOCK),
-              'asset_sha256': lock['sha256'], 'asset': str(asset),
+              'asset_sha256': lock['sha256'], 'asset': str(baseline),
               'repository': lock['repository'], 'tag': lock['tag'],
               'target_commit': lock['targetCommit'], 'release_id': receipt['releaseId'],
               'asset_id': receipt['assetId'], 'offline_cache_reuse': receipt['offlineCacheReuse'],
@@ -340,7 +352,7 @@ def admit_benchmark_reference(evidence: Path, image: str) -> dict:
 def revalidate_benchmark_reference(evidence: Path, image: str) -> dict:
     result = json.loads((evidence / 'benchmark-reference.json').read_text())
     lock = read_lock(BENCHMARK_LOCK)
-    asset = Path(result['asset'])
+    asset = compose_release.bundle_file(evidence, result['asset'])
     if (result.get('lock_sha256') != sha(BENCHMARK_LOCK)
             or result.get('asset_sha256') != lock['sha256']
             or not asset.is_file() or asset.is_symlink() or sha(asset) != lock['sha256']):
@@ -1929,7 +1941,7 @@ def run_original_full_suite(evidence: Path, runner: object, runtime: object,
         write(runner.evidence / 'results.json', runner.rows)
         rows.append(row)
         write(base / (name + '.json'), {'name': name, 'source_sha256': source_hash,
-                                        'status': row['status'], 'log': row['log'],
+                                        'status': row['status'], 'log': str(log.relative_to(evidence)),
                                         'log_sha256': sha(Path(row['log']))})
         removed = ledger.recover(invoke, sources)
         expected = all(expected_case_cleanup_resource(name, resource)
@@ -2320,7 +2332,7 @@ def notarize(evidence: Path, plugin: Path, signed: dict, profile: str) -> dict:
                                   text=True, timeout=3600)
     result = json.loads(raw)
     receipt = {'source': signed['source'], 'signed_payload': signed['payload'],
-               'archive': str(archive), 'archive_sha256': sha(archive), 'notary': result,
+               'archive': archive.name, 'archive_sha256': sha(archive), 'notary': result,
                'passed': result.get('status') == 'Accepted'}
     write(evidence / 'notarization.json', receipt)
     if not receipt['passed']:

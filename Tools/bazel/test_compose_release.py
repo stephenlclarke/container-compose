@@ -122,7 +122,7 @@ class ComposeReleaseTests(unittest.TestCase):
             log.write_text('assertions passed\n')
             self.put('full-suite/' + name + '.json', {
                 'name': name, 'status': 0, 'source_sha256': 'c' * 64,
-                'log': str(log), 'log_sha256': release.digest(log)})
+                'log': str(log.relative_to(self.evidence)), 'log_sha256': release.digest(log)})
         self.put('full-suite/acceptance.json', full)
         self.put('full-suite-cleared.json', {'verified_under_exclusive_lease': True})
         measurement = {'passed': True, 'lanes': {
@@ -165,14 +165,14 @@ class ComposeReleaseTests(unittest.TestCase):
                    'dockerEngine': {'version': '29.2.1', 'apiVersion': '1.53',
                                     'os': 'linux', 'arch': 'arm64', 'kernelVersion': '6.12.0'}}
         warmups = [{**row, 'trial': 0} for row in reference_samples[::7]]
-        baseline = self.put('baseline-asset.json', benchmark.reference_document(
+        baseline = self.put('benchmark-baseline/baseline-asset.json', benchmark.reference_document(
             workload, environment, binary, reference_samples, warmups, capture))
         release.write(release.BENCHMARK_LOCK, {
             'schema': 1, 'repository': 'owner/repo', 'tag': 'benchmark-reference',
             'targetCommit': SOURCE, 'asset': 'baseline-asset.json',
             'sha256': release.digest(baseline)})
         self.put('benchmark-reference.json', {
-            'asset': str(baseline), 'lock_sha256': release.digest(release.BENCHMARK_LOCK),
+            'asset': str(baseline.relative_to(self.evidence)), 'lock_sha256': release.digest(release.BENCHMARK_LOCK),
             'asset_sha256': release.digest(baseline), 'release_id': 41, 'asset_id': 42})
         self.put('portable-benchmark.json', {
             'schema': 1, 'source': SOURCE, 'signedArchiveSHA256': release.digest(archive),
@@ -194,7 +194,7 @@ class ComposeReleaseTests(unittest.TestCase):
             'measurements': live['benchmarks']})
         self.put('cleanup-phases.json', {'completed': list(release.PHASES)})
         self.put('notarization.json', {'passed': True, 'source': SOURCE,
-                  'archive': str(archive), 'archive_sha256': release.digest(archive),
+                  'archive': archive.name, 'archive_sha256': release.digest(archive),
                   'signed_payload': signed['payload'],
                   'notary': {'status': 'Accepted', 'id': 'fixture-notary-id'}})
         stages = [{'name': name, 'status': 0} for name in (
@@ -257,6 +257,44 @@ class ComposeReleaseTests(unittest.TestCase):
         provenance = release.read(output / release.PROVENANCE_NAME)
         manifest = release.inspect_evidence(output / release.EVIDENCE_NAME, provenance)
         self.assertEqual(set(manifest['files']), {'benchmark.json', 'parity-summary.json'})
+
+    def test_transferred_evidence_stages_the_identical_release(self) -> None:
+        before = release.prepare(self.evidence, self.base / 'before')
+        transferred = self.evidence.rename(self.base / 'received')
+        after = release.prepare(transferred, self.base / 'after')
+        for key in ('archiveSHA256', 'provenanceSHA256', 'evidenceSHA256'):
+            self.assertEqual(after[key], before[key], key)
+
+    def test_benchmark_producer_retains_the_locked_bytes_without_its_cache(self) -> None:
+        import qualify_local as producer
+        cache = self.evidence / 'benchmark-baseline/baseline-asset.json'
+        reference = release.read(cache)
+        image = reference['workload']['image']
+        receipt = {'asset': str(cache), 'releaseId': 41, 'assetId': 42, 'offlineCacheReuse': False}
+        bundle = self.base / 'producer'
+        bundle.mkdir()
+        with patch.object(producer, 'BENCHMARK_LOCK', release.BENCHMARK_LOCK), \
+             patch.object(producer, 'cached_fetch', return_value=receipt), \
+             patch.object(producer, 'benchmark_environment', return_value=reference['environment']):
+            result = producer.admit_benchmark_reference(bundle, image)
+            self.assertEqual(result['receipt']['asset'], 'benchmark-baseline/baseline-asset.json')
+            cache.unlink()
+            received = bundle.rename(self.base / 'received')
+            self.assertEqual(producer.revalidate_benchmark_reference(received, image), reference)
+
+    def test_case_log_cannot_resolve_outside_transferred_evidence(self) -> None:
+        name = 'runtime-suite'
+        case = self.receipts[f'full-suite/{name}.json']
+        outside = self.base / 'external'
+        outside.mkdir()
+        log = self.evidence / case['log']
+        shutil.copyfile(log, outside / log.name)
+        (self.evidence / 'linked').symlink_to(outside, target_is_directory=True)
+        for recorded in (str(outside / log.name), '../external/' + log.name, 'linked/' + log.name):
+            with self.subTest(recorded=recorded):
+                self.put(f'full-suite/{name}.json', {**case, 'log': recorded})
+                with self.assertRaisesRegex(RuntimeError, 'evidence file'):
+                    release.prepare(self.evidence, self.base / 'rejected')
 
     def test_tampered_notary_and_notice_fail_closed(self) -> None:
         notary = self.evidence / 'notarization.json'

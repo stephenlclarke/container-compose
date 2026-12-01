@@ -127,6 +127,12 @@ Their repository, tag, commit and SHA-256 must match the release locks in
 alone is not enough. The verifier does not follow a report path to another host
 or directory to find missing bytes.
 
+New qualification bundles also carry the pinned benchmark baseline, signed
+archive and parity assertion logs. The verifier resolves their names within
+the supplied evidence directory and checks their hashes there. Transfer the
+whole directory without editing receipts. Missing files and external links
+are not a substitute for the recorded bytes.
+
 Shared launcher test scratch is namespaced per canonical workspace, preventing identical test labels in separate repositories from sharing a directory. The tooling digest lock includes this correction and its failing-before/passing-after launcher regression. The original concurrent Compose package smoke `4b88135e-7497-4606-b17f-3d5063b97299` failed when its extracted executable disappeared; that result remains retained. Corrected smoke proof must use the new launcher; the built product archive is not discarded.
 
 ### Compose volume ownership
