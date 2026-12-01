@@ -35,6 +35,44 @@ import q_assets
 
 
 class QualificationTests(unittest.TestCase):
+    def test_docker_buildx_identity_uses_selected_context_and_hashes_plugin(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'docker-buildx'
+            binary.write_bytes(b'selected buildx plugin')
+            binary.chmod(0o755)
+            expected_sha256 = local.sha(binary)
+            environment = {'DOCKER_CONFIG': '/private/selected/docker-config',
+                           'DOCKER_CONTEXT': 'colima'}
+            outputs = iter((
+                'github.com/docker/buildx v0.37.1 1234567890abcdef\n',
+                json.dumps([{'Name': 'buildx', 'Path': str(binary),
+                             'Version': 'v0.37.1'}]),
+            ))
+            with patch.object(local.subprocess, 'check_output',
+                              side_effect=lambda *args, **kwargs: next(outputs)) as check:
+                identity = local.docker_buildx_identity(environment)
+
+        self.assertEqual(identity['context'], 'colima')
+        self.assertEqual(identity['plugin_version'], 'v0.37.1')
+        self.assertEqual(identity['version_output'],
+                         'github.com/docker/buildx v0.37.1 1234567890abcdef')
+        self.assertEqual(identity['binary_sha256'], expected_sha256)
+        self.assertEqual(check.call_count, 2)
+        self.assertTrue(all(call.kwargs['env'] is environment for call in check.call_args_list))
+        self.assertEqual(check.call_args_list[0].args[0],
+                         ['docker', '--context', 'colima', 'buildx', 'version'])
+
+    def test_docker_buildx_identity_rejects_missing_selected_plugin(self) -> None:
+        outputs = iter((
+            'github.com/docker/buildx v0.37.1 1234567890abcdef\n',
+            json.dumps([{'Name': 'compose', 'Path': '/docker/cli-plugins/docker-compose',
+                         'Version': 'v5.5.1'}]),
+        ))
+        with patch.object(local.subprocess, 'check_output',
+                          side_effect=lambda *args, **kwargs: next(outputs)):
+            with self.assertRaisesRegex(RuntimeError, 'Buildx plugin is unavailable'):
+                local.docker_buildx_identity({'DOCKER_CONFIG': '/private/selected/config'})
+
     def make_q_recovery_fixture(self, root: Path) -> tuple[Path, Path, dict]:
         container_root = root / 'container'
         q_evidence = root / 'q-evidence'
@@ -958,6 +996,46 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '10x'):
             local.compare(rows)
 
+    def test_broad_matrix_budget_requires_200m_profile_and_live_headroom(self) -> None:
+        def output(command, **_options):
+            if command[-2:] == ['-n', 'hw.memsize']:
+                return str(24 * 1024**3)
+            if command[:2] == ['colima', 'list']:
+                return json.dumps({'name': 'default', 'arch': 'aarch64',
+                                   'runtime': 'docker', 'status': 'Stopped',
+                                   'memory': 8 * 1024**3}) + '\n'
+            if command == ['/usr/bin/vm_stat']:
+                return ('Mach Virtual Memory Statistics: (page size of 16384 bytes)\n'
+                        'Pages free: 1000000.\nPages inactive: 400000.\n'
+                        'Pages speculative: 100000.\n')
+            raise AssertionError(command)
+
+        with patch.object(local.subprocess, 'check_output', side_effect=output):
+            budget = local.performance_matrix_budget()
+        self.assertEqual(budget['service_memory_mib'], 200)
+        self.assertEqual(budget['service_count_max'], 50)
+        self.assertEqual(budget['candidate_guest_envelope_bytes'],
+                         50 * (200 + 32) * 1024**2)
+        self.assertEqual(budget['minimum_host_headroom_bytes'], 4 * 1024**3)
+        self.assertTrue(budget['passed'])
+
+        def pressured(command, **_options):
+            if command[-2:] == ['-n', 'hw.memsize']:
+                return str(24 * 1024**3)
+            if command[:2] == ['colima', 'list']:
+                return json.dumps({'name': 'default', 'arch': 'aarch64',
+                                   'runtime': 'docker', 'status': 'Stopped',
+                                   'memory': 8 * 1024**3}) + '\n'
+            if command == ['/usr/bin/vm_stat']:
+                return ('Mach Virtual Memory Statistics: (page size of 16384 bytes)\n'
+                        'Pages free: 300000.\nPages inactive: 100000.\n'
+                        'Pages speculative: 10000.\n')
+            raise AssertionError(command)
+
+        with patch.object(local.subprocess, 'check_output', side_effect=pressured):
+            with self.assertRaisesRegex(RuntimeError, 'Current memory pressure'):
+                local.performance_matrix_budget()
+
     def test_private_plugin_restores_original_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1339,6 +1417,70 @@ class QualificationTests(unittest.TestCase):
                 result = local.recover(root)
             self.assertFalse(result['restored'])
             self.assertEqual(len(closed), 3)
+
+    def test_performance_matrix_inventory_uses_native_and_docker_commands(self) -> None:
+        self.assertEqual(local.performance_matrix_inventory_commands('candidate'), {
+            'containers': ['list', '--all', '--format', 'json'],
+            'networks': ['network', 'list', '--quiet'],
+            'volumes': ['volume', 'list', '--quiet'],
+        })
+        self.assertEqual(local.performance_matrix_inventory_commands('docker'), {
+            'containers': ['ps', '-aq'],
+            'networks': ['network', 'ls', '-q'],
+            'volumes': ['volume', 'ls', '-q'],
+        })
+        self.assertEqual(local.performance_matrix_cleanup_command(
+            'candidate', Path('/runtime/bin/container'), ['compose', 'down']),
+            ['/runtime/bin/container', 'compose', 'down'])
+        self.assertEqual(local.performance_matrix_cleanup_command(
+            'docker', Path('/unused'), ['ps', '-aq']),
+            ['docker', '--context', 'colima', 'ps', '-aq'])
+
+    def test_performance_matrix_resource_snapshot_fake_runner(self) -> None:
+        fixture = {
+            ('candidate', 'containers'): json.dumps([
+                {'id': 'c2', 'name': 'compose-api-2'},
+                {'id': 'c1', 'configuration': {'id': 'compose-api-1'}},
+            ]),
+            ('candidate', 'networks'): 'net-b\nnet-a\n',
+            ('candidate', 'volumes'): 'vol-b\nvol-a\n',
+            ('docker', 'containers'): 'd2\nd1\n',
+            ('docker', 'networks'): 'dnet-b\ndnet-a\n',
+            ('docker', 'volumes'): 'dvol-b\ndvol-a\n',
+        }
+        calls = []
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def fake_runner(lane, name, args, timeout):
+                calls.append((lane, name, args, timeout))
+                kind = name.rsplit('-', 1)[-1]
+                log = root / f'{len(calls)}.log'
+                log.write_text(fixture[(lane, kind)])
+                return {'status': 0, 'log': str(log)}
+
+            snapshot = local.performance_matrix_resource_snapshot('before', fake_runner)
+
+        self.assertEqual(snapshot['candidate/containers'], [
+            'c1\tcompose-api-1', 'c2\tcompose-api-2'])
+        self.assertEqual(snapshot['candidate/networks'], ['net-a', 'net-b'])
+        self.assertEqual(snapshot['candidate/volumes'], ['vol-a', 'vol-b'])
+        self.assertEqual(snapshot['docker/containers'], ['d1', 'd2'])
+        self.assertEqual(snapshot['docker/networks'], ['dnet-a', 'dnet-b'])
+        self.assertEqual(snapshot['docker/volumes'], ['dvol-a', 'dvol-b'])
+        self.assertEqual([call[2] for call in calls[:3]], [
+            ['list', '--all', '--format', 'json'],
+            ['network', 'list', '--quiet'],
+            ['volume', 'list', '--quiet'],
+        ])
+        self.assertEqual([call[2] for call in calls[3:]], [
+            ['ps', '-aq'], ['network', 'ls', '-q'], ['volume', 'ls', '-q'],
+        ])
+
+    def test_performance_matrix_inventory_reuses_native_container_validator(self) -> None:
+        repeated = json.dumps([{'id': 'c1', 'name': 'one'}, {'id': 'c1', 'name': 'two'}])
+        with self.assertRaisesRegex(RuntimeError, 'unique ID/name'):
+            local.performance_matrix_inventory_values('candidate', 'containers', repeated)
 
 
 if __name__ == '__main__':

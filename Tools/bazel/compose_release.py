@@ -110,15 +110,32 @@ def require_portable(value: object, location: str = 'evidence') -> None:
         raise RuntimeError('Public release evidence contains an unsupported value at ' + location)
 
 
+def bundle_file(evidence: Path, recorded: str) -> Path:
+    """Read only a regular file inside the supplied evidence tree, without links."""
+    if not isinstance(recorded, str) or not recorded or '\x00' in recorded:
+        raise RuntimeError('Invalid release evidence file')
+    path = Path(recorded)
+    if path.is_absolute():
+        if not path.is_relative_to(evidence):
+            raise RuntimeError('Release evidence file is outside the bundle')
+        path = path.relative_to(evidence)
+    if '..' in path.parts or not path.parts:
+        raise RuntimeError('Invalid release evidence file')
+    root = evidence.resolve(strict=True)
+    local = root / path
+    if not local.is_file() or local.resolve() != local:
+        raise RuntimeError('Missing or linked release evidence file: ' + str(path))
+    return local
+
+
 def evidence_members(evidence: Path, provenance: dict) -> dict[str, dict]:
     benchmark = read(evidence / PORTABLE_BENCHMARK)
     live = read(evidence / 'live.json')
     full = read(evidence / 'full-suite/acceptance.json')
     reference_receipt = read(evidence / 'benchmark-reference.json')
     lock = read_lock(BENCHMARK_LOCK)
-    reference_path = Path(reference_receipt.get('asset', ''))
-    if (not reference_path.is_file() or reference_path.is_symlink()
-            or digest(reference_path) != lock['sha256']
+    reference_path = bundle_file(evidence, reference_receipt['asset'])
+    if (reference_path.name != lock['asset'] or digest(reference_path) != lock['sha256']
             or reference_receipt.get('lock_sha256') != digest(BENCHMARK_LOCK)
             or reference_receipt.get('asset_sha256') != lock['sha256']):
         raise RuntimeError('Published benchmark reference changed after acceptance')
@@ -222,10 +239,8 @@ def evidence_members(evidence: Path, provenance: dict) -> dict[str, dict]:
                 or row['seconds'] <= 0):
             raise RuntimeError('Original parity case lacks a successful timed result')
         case = read(evidence / 'full-suite' / (name + '.json'))
-        log = Path(case.get('log', ''))
-        if (not log.is_relative_to(evidence) or '..' in log.parts or log.is_symlink()
-                or not log.is_file()
-                or case.get('name') != name or case.get('status') != 0
+        log = bundle_file(evidence, case['log'])
+        if (case.get('name') != name or case.get('status') != 0
                 or not SHA.fullmatch(case.get('source_sha256', ''))
                 or not SHA.fullmatch(case.get('log_sha256', ''))
                 or digest(log) != case['log_sha256']):
@@ -345,6 +360,26 @@ def archive_tree(archive: Path) -> dict[str, str]:
     return result
 
 
+def verify_lower_assets(evidence: Path, receipt: dict) -> None:
+    """Recheck the transferred files against checkout pins, not receipt-supplied paths."""
+    names = {'runtime', 'guest', 'builder', 'provenance'}
+    if set(receipt.get('assets', {})) != names or set(receipt.get('releases', {})) != names:
+        raise RuntimeError('Released qualified Container dependency is incomplete')
+    root = evidence / 'q-assets'
+    for name in sorted(names):
+        lock = read_lock(LOCK_DIRECTORY / 'q-assets' / (name + '.lock.json'))
+        expected = {'repository': lock['repository'], 'tag': lock['tag'],
+                    'target_commit': lock['targetCommit']}
+        asset = receipt['assets'][name]
+        path = root / name / lock['asset']
+        if (receipt['releases'][name] != expected or asset.get('sha256') != lock['sha256']
+                or (name in {'runtime', 'provenance'}
+                    and lock['targetCommit'] != receipt['qualified_container_source'])
+                or root.is_symlink() or path.parent.is_symlink() or path.is_symlink()
+                or not path.is_file() or digest(path) != lock['sha256']):
+            raise RuntimeError('Lower published artifact differs from its release pin: ' + name)
+
+
 def admit(evidence: Path) -> dict:
     acceptance = read(evidence / 'acceptance.json')
     source = acceptance.get('source')
@@ -426,12 +461,12 @@ def admit(evidence: Path) -> dict:
             or (evidence / 'live-recovery-required.json').exists()):
         raise RuntimeError('Private runtime, plugin or workers were not restored')
     notarization = values['notarization']
-    archive = evidence / 'signed-compose.zip'
+    archive = bundle_file(evidence, 'signed-compose.zip')
     if (notarization.get('passed') is not True or
             notarization.get('notary', {}).get('status') != 'Accepted'
             or not notarization.get('notary', {}).get('id')
             or notarization.get('source') != source
-            or notarization.get('archive') != str(archive)
+            or notarization.get('archive') not in ('signed-compose.zip', str(evidence / 'signed-compose.zip'))
             or notarization.get('archive_sha256') != digest(archive)
             or notarization.get('signed_payload') != signed['payload']):
         raise RuntimeError('The measured signed archive lacks accepted notarization')
@@ -440,13 +475,9 @@ def admit(evidence: Path) -> dict:
             'dependencyNoticesSHA256']:
         raise RuntimeError('Signed archive differs from measured payload or notice inventory')
     q_assets = values['q_assets']
-    if (q_assets.get('qualified_container_source') != acceptance.get('q_checkpoint')
-            or set(q_assets.get('assets', {})) != {'runtime', 'guest', 'builder', 'provenance'}):
+    if q_assets.get('qualified_container_source') != acceptance.get('q_checkpoint'):
         raise RuntimeError('Released qualified Container dependency is incomplete')
-    for name, asset in q_assets['assets'].items():
-        path = Path(asset['path'])
-        if not path.is_file() or path.is_symlink() or digest(path) != asset['sha256']:
-            raise RuntimeError('Lower published artifact changed: ' + name)
+    verify_lower_assets(evidence, q_assets)
     chain = values['compiled_sdk_chain']
     if (chain.get('source') != source or chain.get('profile') != 'enhanced'
             or chain.get('selected_config') != 'prebuilt-container-sdk'
