@@ -77,6 +77,30 @@ def tar_files(path: Path) -> dict[str, tuple[bytes, int]]:
     return files
 
 
+def runtime_pair_provenance(plan: dict, qassets: dict, locks: dict) -> dict:
+    """Project portable public identities from independently admitted inputs."""
+    return {
+        'schemaVersion': 1, 'scope': 'compose-stable-runtime-pair',
+        'compose': {'repository': REPOSITORY, 'tag': plan['releaseTag'],
+                    'commit': plan['sourceCommit'], 'archiveSHA256': plan['composeArchiveSHA256'],
+                    'binarySHA256': plan['composeBinarySHA256']},
+        'runtime': {'repository': qassets['releases']['runtime']['repository'],
+                    'commit': qassets['qualified_container_source'],
+                    'tag': qassets['releases']['runtime']['tag'],
+                    'productVersion': plan['runtimeProductVersion'],
+                    'archiveSHA256': qassets['assets']['runtime']['sha256'],
+                    'binarySHA256': qassets['provenance']['runtime']['payload']['bin/container']},
+        'originalLocks': locks, 'originalProvenance': qassets['provenance'],
+    }
+
+
+def verify_runtime_pair(path: Path, plan: dict, qassets: dict, locks: dict) -> None:
+    expected = runtime_pair_provenance(plan, qassets, locks)
+    if (expected['runtime']['commit'] != plan['runtimeQualifiedSource']
+            or finalizer.canonical(json.loads(finalizer.read(path))) != finalizer.canonical(expected)):
+        raise controller.ControllerError('public runtime-pair provenance differs from qualified inputs')
+
+
 class ProductionOperations:
     def __init__(self, plan: dict, manifest: dict, manifest_sha: str, *, run=command, libraries=None, manifest_path=None, recover_owned_tap=False):
         self.plan, self.manifest, self.manifest_sha, self.run = plan, manifest, manifest_sha, run
@@ -216,6 +240,10 @@ class ProductionOperations:
         qassets = self._libraries['q_assets'].revalidate(Path(m['qualification']) / 'q-assets',
                                                        self._libraries['qualification'].q_modules()['hashes'])
         self.runtime_payload = qassets['provenance']['runtime']['payload']
+        q_module = self._libraries['q_assets']
+        locks = {name: q_module.read_lock(q_module.LOCKS / (name + '.lock.json'))
+                 for name in q_module.NAMES}
+        verify_runtime_pair(self.assets / 'compose-runtime-pair-provenance.json', p, qassets, locks)
         reviewed = json.loads(finalizer.read(regular(m['legalClosure'])))
         if (p.get('externalSourceCompanion') is None
                 or reviewed.get('qualifiedRuntime') !=
