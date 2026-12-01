@@ -34,6 +34,34 @@ class ProductionBoundaryTests(unittest.TestCase):
     def response(self, stdout='', stderr='', code=0):
         return SimpleNamespace(stdout=stdout, stderr=stderr, returncode=code)
 
+    def test_stable_provenance_binds_original_and_final_archives_to_observed_evidence(self):
+        plan = self.ops.plan
+        name = 'compose-qualified-evidence-v1.zip'
+        plan['assets'].update({name: {'sha256': '1' * 64},
+                               'compose-runtime-pair-provenance.json': {'sha256': '2' * 64}})
+        plan['archiveAuthoritySHA256'] = '3' * 64
+        accepted = {'source': plan['sourceCommit'], 'signedArchiveSHA256': '4' * 64,
+                    'signedPayload': {'bin/compose': plan['composeBinarySHA256']}}
+        companion = {'asset': name, 'sha256': '1' * 64, 'manifestSHA256': '5' * 64}
+        record = publication.stable_provenance(plan, accepted, companion)
+        root = self.root.resolve()
+        path = root / 'compose-stable-provenance.json'
+        qualification = root / 'qualification'
+        def verified(directory, archive, original):
+            self.assertEqual((directory, archive, original), (qualification, root / name, accepted))
+            return companion
+        release = SimpleNamespace(EVIDENCE_NAME=name, verified_evidence_companion=verified)
+        finalizer.durable(path, record)
+        publication.verify_stable_provenance(root, plan, accepted, qualification, release)
+        for key in ('archiveSHA256', 'binarySHA256', 'qualifiedArchiveSHA256', 'runtimePairSHA256',
+                    'archiveAuthoritySHA256', 'evidenceCompanion'):
+            with self.subTest(key=key):
+                finalizer.durable(path, {**record, key: '0' * 64})
+                with self.assertRaisesRegex(controller.ControllerError, 'verified qualification'):
+                    publication.verify_stable_provenance(root, plan, accepted, qualification, release)
+        with self.assertRaisesRegex(controller.ControllerError, 'qualified product'):
+            publication.stable_provenance(plan, {**accepted, 'signedPayload': {'bin/compose': '0' * 64}}, companion)
+
     def test_public_pair_preserves_producer_identity_and_dependencies(self):
         plan = self.ops.plan
         qassets = {'qualified_container_source': plan['runtimeQualifiedSource'],

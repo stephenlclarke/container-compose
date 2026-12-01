@@ -268,6 +268,21 @@ class ComposeReleaseTests(unittest.TestCase):
         for key in ('archiveSHA256', 'provenanceSHA256', 'evidenceSHA256'):
             self.assertEqual(after[key], before[key], key)
 
+    def test_resealed_companion_cannot_replace_the_accepted_parity_log(self) -> None:
+        output = self.base / 'staged'
+        release.prepare(self.evidence, output)
+        archive = output / release.EVIDENCE_NAME
+        admitted = release.admit(self.evidence)
+        original = release.read(output / release.PROVENANCE_NAME)['evidenceCompanion']
+        self.assertEqual(release.verified_evidence_companion(self.evidence, archive, admitted), original)
+        members = release.evidence_members(self.evidence, admitted)
+        case = members['parity-summary.json']['cases'][0]
+        case['assertionOutputSHA256'] = '0' * 64
+        release.seal_evidence(archive, members, admitted)
+        release.inspect_evidence(archive, admitted)  # Internally consistent, but not the observed case.
+        with self.assertRaisesRegex(RuntimeError, 'differs from accepted benchmark or parity'):
+            release.verified_evidence_companion(self.evidence, archive, admitted)
+
     def test_benchmark_producer_retains_the_locked_bytes_without_its_cache(self) -> None:
         import qualify_local as producer
         cache = self.evidence / 'benchmark-baseline/baseline-asset.json'
