@@ -148,6 +148,7 @@ class KeychainFixtureTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(fixture.sys, 'argv', ['keychain_fixture.py', 'recover',
                                                '--journal-dir', str(self.directory)]), \
+             patch.object(fixture, 'require_hosted_runner'), \
              patch.object(fixture.signal, 'signal'), patch.object(fixture.sys, 'stdout', output):
             fixture.main()
         self.assertEqual(json.loads(output.getvalue()), {
@@ -242,6 +243,30 @@ class KeychainFixtureTests(unittest.TestCase):
 
 
 class CommandBoundaryTests(unittest.TestCase):
+    def test_refuses_local_self_hosted_and_paused_before_touching_host(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            journal = home / 'must-not-exist'
+            for runner, paused in (('', False), ('self-hosted', False), ('github-hosted', True)):
+                if paused:
+                    marker = home / '.config/container-stack/pause-host-tests'
+                    marker.parent.mkdir(parents=True)
+                    marker.touch()
+                with self.subTest(runner=runner), patch.dict(os.environ, {
+                    'HOME': temporary, 'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': runner,
+                }, clear=True), patch.object(fixture.subprocess, 'run') as run:
+                    for op in ('prepare', 'recover'):
+                        with patch.object(fixture.sys, 'argv', ['fixture', op, '--journal-dir', str(journal)]):
+                            with self.assertRaises(SystemExit) as refused:
+                                fixture.main()
+                            self.assertEqual(refused.exception.code, 77)
+                    with self.assertRaises(SystemExit) as refused:
+                        fixture.Security(42)('list-keychains')
+                    self.assertEqual(refused.exception.code, 77)
+                    run.assert_not_called()
+                    self.assertFalse(journal.exists())
+
+    @patch.object(fixture, 'require_hosted_runner', lambda: None)
     def test_security_uses_bounded_child_and_inherited_lock_without_error_secrets(self) -> None:
         command = fixture.Security(42)
         with patch.object(fixture.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'list', '')) as run:
