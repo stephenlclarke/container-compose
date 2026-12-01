@@ -201,6 +201,14 @@ def authenticated_analysis(artifact_root: Path) -> object:
     )
 
 
+skip_paused_mac_fixture = unittest.skipIf(
+    sys.platform == "darwin"
+    and os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+    and (Path.home() / ".config/container-stack/pause-host-tests").is_file(),
+    "Shell-hardening fixture paused on this Mac",
+)
+
+
 class CodeQLLocalTests(unittest.TestCase):
     def test_bundle_pins_are_exact_release_assets(self) -> None:
         self.assertEqual(codeql.CODEQL_VERSION, "2.26.2")
@@ -564,6 +572,21 @@ class CodeQLLocalTests(unittest.TestCase):
                 ],
             )
 
+    def test_native_loader_guard_rejects_macos_settings_before_exec(self) -> None:
+        # Use an ordinary dictionary: the process environment is never modified.
+        for name in ("DYLD_INSERT_LIBRARIES", "DYLD_FORCE_FLAT_NAMESPACE"):
+            with (
+                self.subTest(name=name),
+                mock.patch.object(codeql_make, "os") as mock_os,
+                mock.patch.object(sys, "argv", ["launcher", "codeql-local"]),
+                mock.patch("builtins.print") as report,
+            ):
+                mock_os.environ = {codeql_make.PROCESS_ENTRY: "1", name: "fixture"}
+                self.assertEqual(codeql_make.main(), 2)
+                mock_os.execve.assert_not_called()
+                self.assertIn(name, report.call_args.args[0])
+                self.assertNotIn("fixture", report.call_args.args[0])
+
     @unittest.skip("Live native-loader test paused pending security review and an isolated runner")
     def test_shell_entry_blocks_native_loader_injection(self) -> None:
         if sys.platform not in {"darwin", "linux"}:
@@ -800,6 +823,7 @@ class CodeQLLocalTests(unittest.TestCase):
             self.assertEqual(protected.returncode, 2)
             self.assertIn("unsafe credential-bearing caller", protected.stderr)
 
+    @skip_paused_mac_fixture
     def test_shell_entry_disables_inherited_command_functions(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             marker = Path(directory) / "inherited-function-ran"
@@ -867,6 +891,7 @@ class CodeQLLocalTests(unittest.TestCase):
                 self.assertNotIn("sentinel-token", protected.stderr)
                 self.assertNotIn("No such file or directory", protected.stderr)
 
+    @skip_paused_mac_fixture
     def test_raw_worktree_check_ignores_executable_git_configuration(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -997,6 +1022,7 @@ class CodeQLLocalTests(unittest.TestCase):
                 codeql.require_clean_worktree(repository)
             self.assertFalse(filter_marker.exists())
 
+    @skip_paused_mac_fixture
     def test_make_targets_do_not_execute_or_reparse_caller_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             wrappers = Path(directory) / "wrappers"
@@ -1250,6 +1276,7 @@ class CodeQLLocalTests(unittest.TestCase):
             self.assertNotIn("caller-wrappers", command)
             self.assertNotIn("caller-wrappers", build_path)
 
+    @skip_paused_mac_fixture
     def test_source_and_bundle_tools_ignore_caller_path_wrappers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1416,6 +1443,7 @@ class CodeQLLocalTests(unittest.TestCase):
             self.assertEqual(attestations["git"]["path"], str(paths["git"]))
             self.assertFalse(marker.exists())
 
+    @skip_paused_mac_fixture
     def test_github_cli_ignores_caller_path_wrapper(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
