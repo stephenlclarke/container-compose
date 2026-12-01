@@ -16,7 +16,7 @@ TOOL = 'b' * 40
 
 class FinalizerTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir='/Volumes/SSD/q')
+        self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.evidence = self.root / 'evidence'
