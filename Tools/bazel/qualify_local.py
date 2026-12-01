@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import datetime, timezone
 import fcntl
@@ -54,6 +55,8 @@ from q_assets import fetch_assets as fetch_q_assets, revalidate as revalidate_q_
 from prebuilt_parity_tests import test_workspace
 from run import RETAINED, ROOT, SSD
 from retain_evidence import restore_candidate
+sys.path.insert(0, str(ROOT))
+from Tools.parity import performance_matrix_capacity
 
 Q = fixture_cache.Q_SOURCE
 CONTAINERIZATION = fixture_cache.CONTAINERIZATION_SOURCE
@@ -76,6 +79,10 @@ BENCHMARK_CACHE = RETAINED / 'release-asset-cache'
 DOCKER_COMPOSE_VERSION = '5.5.1'
 COLIMA_MEMORY_MAX = 8 * 1024**3
 RUNTIME_VM_BUDGET = 6 * 1024**3
+PERFORMANCE_MATRIX_SERVICES_MAX = 50
+PERFORMANCE_MATRIX_SERVICE_MEMORY_MIB = 200
+PERFORMANCE_MATRIX_SERVICE_OVERHEAD_MIB = 32
+PERFORMANCE_MATRIX_HOST_HEADROOM = 4 * 1024**3
 STAGES = (
     ('go', 'build', '//Tools/compose-normalizer:all', 'enhanced', 900),
     ('spi-stock', 'test', '//:ComposeRuntimeSPITests', 'stock', 900),
@@ -151,6 +158,18 @@ def host_budget() -> dict:
             'minimum_free_budget_bytes': 8 * 1024**3,
             'services_max': 3,
             'memory_per_service_mib': benchmark_evidence.SERVICE_MEMORY_MIB}
+
+
+def performance_matrix_budget() -> dict:
+    """Fail closed unless the explicitly capped 50-service run fits the host."""
+    base = host_budget()
+    snapshot = performance_matrix_capacity.capture()
+    admitted = performance_matrix_capacity.admit(
+        snapshot, PERFORMANCE_MATRIX_SERVICE_MEMORY_MIB)
+    if (base['host_bytes'] != snapshot['host_bytes']
+            or base['colima_bytes'] != snapshot['colima_bytes']):
+        raise RuntimeError('Host/Colima capacity changed during broad matrix admission')
+    return {**admitted, 'preflight_budget': base}
 
 
 def benchmark_budget() -> dict:
@@ -260,6 +279,42 @@ def verify_selected_docker_compose(expected_sha256: str) -> None:
         raise RuntimeError('Docker selected a different Compose plugin than the recorded bottle')
 
 
+def docker_buildx_identity(environment: dict) -> dict:
+    """Prove the selected Docker CLI can load Buildx without changing the daemon."""
+    try:
+        version_output = subprocess.check_output(
+            ['docker', '--context', 'colima', 'buildx', 'version'],
+            env=environment, text=True, timeout=20).strip()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(
+            'Docker Buildx plugin is unavailable in the selected Docker configuration') from error
+    if not version_output:
+        raise RuntimeError('Docker Buildx plugin returned no version')
+    try:
+        plugins = json.loads(subprocess.check_output(
+            ['docker', '--context', 'colima', 'info', '--format', '{{json .ClientInfo.Plugins}}'],
+            env=environment, text=True, timeout=20))
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+        raise RuntimeError('Docker could not verify selected CLI plugin provenance') from error
+    if not isinstance(plugins, list):
+        raise RuntimeError('Docker CLI plugin inventory is malformed')
+    matches = [row for row in plugins if isinstance(row, dict)
+               and row.get('Name') == 'buildx']
+    if len(matches) != 1:
+        raise RuntimeError('Docker Buildx plugin is unavailable in the selected Docker configuration')
+    plugin = matches[0]
+    path = plugin.get('Path')
+    version = plugin.get('Version')
+    if (not isinstance(path, str) or not isinstance(version, str) or not version
+            or version not in version_output):
+        raise RuntimeError('Docker Buildx selected-plugin provenance is incomplete')
+    binary = Path(path)
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise RuntimeError('Docker Buildx selected plugin binary is unavailable')
+    return {'context': 'colima', 'version_output': version_output,
+            'plugin_version': version, 'binary_sha256': sha(binary.resolve())}
+
+
 def admit_benchmark_reference(evidence: Path, image: str) -> dict:
     """Fetch one published baseline before any Bazel or live qualification stage."""
     if not BENCHMARK_LOCK.is_file():
@@ -267,12 +322,24 @@ def admit_benchmark_reference(evidence: Path, image: str) -> dict:
     lock = read_lock(BENCHMARK_LOCK)
     receipt = cached_fetch(BENCHMARK_LOCK, BENCHMARK_CACHE)
     asset = Path(receipt['asset'])
-    document = json.loads(asset.read_text())
+    baseline = Path('benchmark-baseline') / lock['asset']
+    directory = evidence / baseline.parent
+    if directory.is_symlink():
+        raise RuntimeError('Benchmark baseline directory must not be a link')
+    directory.mkdir(exist_ok=True)
+    retained = evidence / baseline
+    if not retained.exists() and not retained.is_symlink():
+        with asset.open('rb') as source, retained.open('xb') as target:
+            shutil.copyfileobj(source, target)
+    retained = compose_release.bundle_file(evidence, str(baseline))
+    if sha(retained) != lock['sha256']:
+        raise RuntimeError('Transferred benchmark baseline differs from the release pin')
+    document = json.loads(retained.read_text())
     workload = benchmark_evidence.workload(image)
     environment = benchmark_environment()
     benchmark_evidence.validate_reference(document, workload, environment)
     result = {'schema': 1, 'lock_sha256': sha(BENCHMARK_LOCK),
-              'asset_sha256': lock['sha256'], 'asset': str(asset),
+              'asset_sha256': lock['sha256'], 'asset': str(baseline),
               'repository': lock['repository'], 'tag': lock['tag'],
               'target_commit': lock['targetCommit'], 'release_id': receipt['releaseId'],
               'asset_id': receipt['assetId'], 'offline_cache_reuse': receipt['offlineCacheReuse'],
@@ -285,7 +352,7 @@ def admit_benchmark_reference(evidence: Path, image: str) -> dict:
 def revalidate_benchmark_reference(evidence: Path, image: str) -> dict:
     result = json.loads((evidence / 'benchmark-reference.json').read_text())
     lock = read_lock(BENCHMARK_LOCK)
-    asset = Path(result['asset'])
+    asset = compose_release.bundle_file(evidence, result['asset'])
     if (result.get('lock_sha256') != sha(BENCHMARK_LOCK)
             or result.get('asset_sha256') != lock['sha256']
             or not asset.is_file() or asset.is_symlink() or sha(asset) != lock['sha256']):
@@ -1377,6 +1444,295 @@ def compare(rows: list[dict], report_dir: Path | None = None) -> dict:
     return results
 
 
+def run_candidate_reference_benchmark(evidence: Path, runtime: object, candidate: list[str],
+                                     ledger: ProjectLedger, issue: object,
+                                     benchmark_reference: dict) -> dict:
+    """Measure the candidate against the admitted immutable seven-trial Docker reference."""
+    image = runtime.ALPINE
+    reference = revalidate_benchmark_reference(evidence, image)
+    if reference != benchmark_reference:
+        raise RuntimeError('Published historical benchmark changed before live measurements')
+    fixtures = evidence / 'fixtures'
+    fixtures.mkdir()
+    for count in benchmark_evidence.COUNTS:
+        fixture(fixtures / f'{count}.yml', count, image)
+    fixture_hashes = {str(count): sha(fixtures / f'{count}.yml')
+                      for count in benchmark_evidence.COUNTS}
+    if fixture_hashes != reference['workload']['fixtureSHA256']:
+        raise RuntimeError('Current fixture bytes differ from the published reference')
+    runtime_evidence = evidence / 'runtime'
+    write(runtime_evidence / 'benchmark-host-before.json', benchmark_host_snapshot())
+    measured, warmups = measure_lane(
+        'candidate', candidate, fixtures, ledger, issue,
+        runtime_evidence / 'compose-operations.json')
+    write(runtime_evidence / 'benchmark-host-after.json', benchmark_host_snapshot())
+    historical = [{**row, 'historical_reference': True}
+                  for row in reference['samples']]
+    return {'fixture_sha256': fixture_hashes,
+            'budget': benchmark_budget(),
+            'benchmark_reference': json.loads((evidence / 'benchmark-reference.json').read_text()),
+            'benchmark_candidate_warmups': warmups,
+            'benchmarks': compare(measured + historical, runtime_evidence)}
+
+
+def performance_matrix_cleanup_command(lane: str, candidate_binary: Path,
+                                       args: list[str]) -> list[str]:
+    """Build cleanup commands using the native Container CLI or Docker CLI per lane."""
+    if lane == 'candidate':
+        return [str(candidate_binary), *args]
+    if lane == 'docker':
+        return ['docker', '--context', 'colima', *args]
+    raise RuntimeError('Unknown performance matrix lane: ' + lane)
+
+
+def performance_matrix_inventory_commands(lane: str) -> dict[str, list[str]]:
+    """Use each runtime's supported resource-list commands for cleanup inventory."""
+    if lane == 'candidate':
+        return {
+            'containers': ['list', '--all', '--format', 'json'],
+            'networks': ['network', 'list', '--quiet'],
+            'volumes': ['volume', 'list', '--quiet'],
+        }
+    if lane == 'docker':
+        return {
+            'containers': ['ps', '-aq'],
+            'networks': ['network', 'ls', '-q'],
+            'volumes': ['volume', 'ls', '-q'],
+        }
+    raise RuntimeError('Unknown performance matrix lane: ' + lane)
+
+
+def performance_matrix_inventory_values(lane: str, kind: str, output: str) -> list[str]:
+    """Normalize candidate JSON containers and quiet resource IDs for stable comparison."""
+    if lane == 'candidate' and kind == 'containers':
+        containers = full_suite.native_containers(output)
+        return sorted(identity + '\t' + name for identity, name in containers.items())
+    if kind not in ('containers', 'networks', 'volumes') or lane not in ('candidate', 'docker'):
+        raise RuntimeError('Unknown performance matrix inventory kind or lane')
+    values = [line.strip() for line in output.splitlines() if line.strip()]
+    if len(values) != len(set(values)):
+        raise RuntimeError('Resource inventory returned duplicate identities')
+    return sorted(values)
+
+
+def performance_matrix_resource_snapshot(
+        label: str,
+        run_cleanup_command: Callable[[str, str, list[str], int], dict]) -> dict:
+    """Collect stable per-lane resource inventories through the supplied runner."""
+    snapshot = {}
+    for lane in ('candidate', 'docker'):
+        for kind, args in performance_matrix_inventory_commands(lane).items():
+            row = run_cleanup_command(lane, label + '-' + kind, args, 90)
+            if row['status']:
+                raise RuntimeError(f'{label} {lane} {kind} inventory failed; '
+                                   + row.get('log', row.get('error', 'unknown command failure')))
+            output = Path(row['log']).read_text(errors='replace')
+            snapshot[lane + '/' + kind] = performance_matrix_inventory_values(lane, kind, output)
+    return snapshot
+
+
+def performance_matrix_projects() -> list[tuple[str, str, str]]:
+    rows = [('candidate', 'cc-perf-c-preflight', 'services-1.yml')]
+    for lane, prefix in (('docker', 'cc-perf-d'), ('candidate', 'cc-perf-c')):
+        for count in (1, 10, 50):
+            rows.append((lane, f'{prefix}-{count}', f'services-{count}.yml'))
+            rows.append((lane, f'{prefix}-aggregate-{count}', f'aggregate-{count}.yml'))
+        rows.append((lane, f'{prefix}-logging', 'logging.yml'))
+    return rows
+
+
+def run_broad_performance_matrix(evidence: Path, runtime: object, install: Path,
+                                 plugin: Path, runner: object) -> dict:
+    """Run the full capped five-repetition matrix under the active live lease."""
+    runtime_evidence = evidence / 'runtime'
+    matrix_evidence = runtime_evidence / 'performance-matrix'
+    work_root = ROOT / '.build/parity' / ('development-performance-' + uuid.uuid4().hex)
+    if matrix_evidence.exists() or work_root.exists():
+        raise RuntimeError('Broad performance matrix evidence path is already occupied')
+
+    shutdown = stage(evidence, 'bazel-shutdown-before-performance-matrix',
+                     [str(ROOT / 'Tools/bazel/run.sh'), 'shutdown'], 120)
+    try:
+        budget = performance_matrix_budget()
+    except BaseException as error:
+        write(runtime_evidence / 'performance-matrix-budget.json',
+              {'schema': 1, 'passed': False, 'failure': str(error),
+               'bazel_shutdown': shutdown})
+        raise
+    budget['bazel_shutdown'] = shutdown
+    write(runtime_evidence / 'performance-matrix-budget.json', budget)
+
+    environment = candidate_environment(runtime, install, runner.runtime_environment)
+    environment.update(
+        DOCKER_CONTEXT='colima', DOCKER_COMPOSE='docker --context colima compose',
+        CONTAINER_COMPOSE=str(plugin / 'bin/compose'),
+        COMPOSE_TEST_BINARY=str(plugin / 'bin/compose'),
+        CONTAINER_COMPOSE_CONTAINER=str(install / 'bin/container'),
+        CONTAINER_BIN=str(install / 'bin/container'),
+        CONTAINER_COMPOSE_NORMALIZER=str(plugin / 'resources/compose-normalizer'),
+        CONTAINER_COMPOSE_LIVE='1', CONTAINER_COMPOSE_BUILD_CHECK_LIVE='1',
+        PARITY_EVIDENCE_DIR=str(matrix_evidence), PARITY_WORK_ROOT=str(work_root),
+        PARITY_REPETITIONS='5', PARITY_FIXTURE_GROUPS='all',
+        PARITY_SERVICE_MEMORY_MIB=str(PERFORMANCE_MATRIX_SERVICE_MEMORY_MIB),
+        PARITY_RETAIN_FIXTURE_DIR='1', PARITY_INCLUDE_REMOTE_LOGGING='1',
+        PARITY_SINK_BIND_ADDRESS='0.0.0.0',
+        PARITY_DOCKER_HOST_ADDRESS='host.docker.internal',
+        PARITY_CONTAINER_HOST_ADDRESS='127.0.0.1',
+        PARITY_TIMEOUT_SECONDS='300')
+    fixture_ids = subprocess.check_output(
+        [str(ROOT / 'Tools/parity/check-compose-performance-matrix.sh'),
+         '--list-fixtures'], text=True, timeout=30, env=environment).splitlines()
+    if (len(fixture_ids) != 29
+            or 'logging-blocking-slow-sink' not in fixture_ids
+            or 'logging-dual-cache-read' not in fixture_ids
+            or 'startup-50-services' not in fixture_ids
+            or 'logging-aggregate-50-services' not in fixture_ids):
+        raise RuntimeError('Broad matrix fixture selection is incomplete or changed')
+    state_path = runtime_evidence / 'performance-matrix-state.json'
+
+    cleanup_rows = []
+    leftovers = []
+
+    def run_cleanup_command(lane: str, name: str, args: list[str], timeout: int = 120) -> dict:
+        runner.env = benchmark_issue_environment(lane, name, runtime, install,
+                                                 runner.runtime_environment)
+        command = performance_matrix_cleanup_command(lane, install / 'bin/container', args)
+        try:
+            row = runner.run('performance-matrix-cleanup', lane, name,
+                             len(cleanup_rows), command, ROOT, timeout)
+        except BaseException as error:
+            row = {'component': 'performance-matrix-cleanup', 'lane': lane,
+                   'fixture': name, 'trial': len(cleanup_rows),
+                   'status': 255, 'command': command, 'error': str(error)}
+        cleanup_rows.append(row)
+        return row
+
+    def resource_snapshot(label: str) -> dict:
+        return performance_matrix_resource_snapshot(label, run_cleanup_command)
+
+    before = resource_snapshot('before-matrix')
+    write(state_path, {'schema': 1, 'started': True,
+                       'fixture_count': len(fixture_ids),
+                       'fixture_ids': fixture_ids,
+                       'profile': {'repetitions': 5, 'remote_logging': True,
+                                   'service_memory_mib': PERFORMANCE_MATRIX_SERVICE_MEMORY_MIB},
+                       'budget_sha256': sha(runtime_evidence / 'performance-matrix-budget.json')})
+
+    stage_error = None
+    stage_row = None
+    try:
+        runner.env = environment
+        stage_row = runner.run(
+            'compose', 'candidate', 'broad-performance-matrix', 0,
+            [str(ROOT / 'Tools/parity/check-compose-performance-matrix.sh'),
+             '--strict'], ROOT, 21600)
+        runner.report()
+        if stage_row['status']:
+            stage_error = f"matrix process exited {stage_row['status']}; see {stage_row['log']}"
+    except BaseException as error:
+        stage_error = str(error)
+
+    manifest_path = matrix_evidence / 'workload.json'
+    try:
+        workload = json.loads(manifest_path.read_text()) if manifest_path.is_file() else None
+    except (OSError, json.JSONDecodeError) as error:
+        workload = None
+        stage_error = stage_error or 'Broad matrix workload manifest is unreadable: ' + str(error)
+    fixture_directory = None
+    if workload is not None:
+        try:
+            fixture_directory = Path(workload['fixtureDirectory']).resolve()
+            if (workload.get('serviceMemoryMiB') != PERFORMANCE_MATRIX_SERVICE_MEMORY_MIB
+                    or fixture_directory.parent != work_root.resolve()
+                    or not isinstance(workload.get('fixtureSHA256'), dict)):
+                stage_error = stage_error or 'Broad matrix workload manifest failed exact profile admission'
+        except (KeyError, TypeError, OSError) as error:
+            stage_error = stage_error or 'Broad matrix workload manifest is malformed: ' + str(error)
+
+    if fixture_directory is not None and fixture_directory.is_dir():
+        for lane, project, filename in performance_matrix_projects():
+            fixture_path = fixture_directory / filename
+            if not fixture_path.is_file():
+                continue
+            row = run_cleanup_command(lane, project + '-down',
+                                      ['compose', '-p', project, '-f', str(fixture_path),
+                                       'down', '--volumes', '--remove-orphans'])
+            if row['status']:
+                leftovers.append({'lane': lane, 'project': project,
+                                  'kind': 'cleanup', 'status': row['status'],
+                                  'log': row.get('log'), 'error': row.get('error')})
+    else:
+        # No workload was started if fixture generation did not produce its admission receipt.
+        if stage_row is not None:
+            stage_error = stage_error or 'Broad matrix completed without a retained workload manifest'
+
+    try:
+        after = resource_snapshot('after-matrix')
+        for key in before:
+            if before[key] != after[key]:
+                leftovers.append({'kind': 'resource-inventory-changed', 'resource': key,
+                                  'before': before[key], 'after': after[key]})
+    except BaseException as error:
+        after = None
+        leftovers.append({'kind': 'resource-inventory-failed', 'error': str(error)})
+    cleanup = {'schema': 1, 'verified': not leftovers,
+               'projects': [project for _, project, _ in performance_matrix_projects()],
+               'resource_inventory_before': before,
+               'resource_inventory_after': after,
+               'workload_manifest': str(manifest_path) if workload is not None else None,
+               'cleanup_commands': cleanup_rows, 'leftovers': leftovers,
+               'stage_error': stage_error}
+    if fixture_directory is not None and fixture_directory.is_dir() and not leftovers:
+        retained_fixtures = matrix_evidence / 'fixtures'
+        if retained_fixtures.exists():
+            leftovers.append({'kind': 'evidence-collision',
+                              'path': str(retained_fixtures)})
+            cleanup['verified'] = False
+            cleanup['leftovers'] = leftovers
+        else:
+            expected_hashes = workload.get('fixtureSHA256', {})
+            observed_hashes = {path.name: sha(path) for path in sorted(fixture_directory.glob('*.yml'))}
+            if observed_hashes != expected_hashes:
+                leftovers.append({'kind': 'fixture-bytes-changed',
+                                  'expected': expected_hashes,
+                                  'observed': observed_hashes})
+                cleanup['verified'] = False
+                cleanup['leftovers'] = leftovers
+            else:
+                shutil.copytree(fixture_directory, retained_fixtures)
+                workload['fixtureDirectory'] = str(retained_fixtures)
+                write(manifest_path, workload)
+                shutil.rmtree(work_root)
+                cleanup['retained_fixture_directory'] = str(retained_fixtures)
+    write(runtime_evidence / 'performance-matrix-cleanup.json', cleanup)
+    write(state_path, {'schema': 1, 'started': True, 'completed': True,
+                       'passed': stage_error is None and not leftovers,
+                       'cleanup_verified': not leftovers,
+                       'fixture_count': len(fixture_ids),
+                       'fixture_ids': fixture_ids,
+                       'profile': {'repetitions': 5, 'remote_logging': True,
+                                   'service_memory_mib': PERFORMANCE_MATRIX_SERVICE_MEMORY_MIB},
+                       'budget_sha256': sha(runtime_evidence / 'performance-matrix-budget.json'),
+                       'cleanup_sha256': sha(runtime_evidence / 'performance-matrix-cleanup.json')})
+    if leftovers:
+        raise RuntimeError('Broad performance matrix left resources; see performance-matrix-cleanup.json')
+    if stage_error:
+        raise RuntimeError('Broad performance matrix failed: ' + stage_error)
+    if stage_row is None:
+        raise RuntimeError('Broad performance matrix did not produce a stage receipt')
+    fingerprint = json.loads((matrix_evidence / 'fingerprints.json').read_text())
+    return {'passed': True, 'stage': stage_row,
+            'budget_sha256': sha(runtime_evidence / 'performance-matrix-budget.json'),
+            'fingerprint_sha256': sha(matrix_evidence / 'fingerprints.json'),
+            'workload_sha256': sha(manifest_path),
+            'fixture_count': len(fixture_ids),
+            'fixture_ids': fixture_ids,
+            'repetitions': fingerprint['conditions']['repetitions'],
+            'remote_logging': fingerprint['conditions']['remoteLogging'],
+            'service_memory_mib': fingerprint['conditions']['serviceMemoryMiB'],
+            'cleanup_sha256': sha(runtime_evidence / 'performance-matrix-cleanup.json')}
+
+
 def retain_performance_reports(directory: Path, results: dict) -> None:
     rows = ['# Matched Compose performance', '',
             'Seven same-fixture trials per lane; Docker is a released historical reference. '
@@ -1510,9 +1866,6 @@ def run_original_full_suite(evidence: Path, runner: object, runtime: object,
         command = [str(install / 'bin/container') if args[0] == 'container' else args[0], *args[1:]]
         row = issue(lane, 'full-inventory-' + kind, sequence, command, 60)
         return Path(row['log']).read_text(errors='replace')
-    sdk = subprocess.check_output(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path'],
-                                  text=True, timeout=20).strip()
-    scratch = full_suite_scratch.create(evidence)
     common = dict(candidate_environment(runtime, install, runner.runtime_environment),
                   DOCKER_CONTEXT='colima', DOCKER_COMPOSE='docker --context colima compose',
                   CONTAINER_COMPOSE=str(plugin / 'bin/compose'),
@@ -1522,8 +1875,22 @@ def run_original_full_suite(evidence: Path, runner: object, runtime: object,
                   CONTAINER_COMPOSE_NORMALIZER=str(plugin / 'resources/compose-normalizer'),
                   CONTAINER_COMPOSE_LIVE='1', CONTAINER_COMPOSE_BUILD_CHECK_LIVE='1',
                   COMPOSE_PARITY_TEST_RUNNER=str(ROOT / 'Tools/bazel/prebuilt_parity_tests.py'),
-                  PARITY_TIMEOUT_SECONDS='300', SDKROOT=sdk,
-                  TEST_TMPDIR=str(scratch), TMPDIR=str(scratch) + '/')
+                  PARITY_TIMEOUT_SECONDS='300')
+    buildx = None
+    if not development_bridge:
+        try:
+            buildx = docker_buildx_identity(common)
+        except Exception as error:
+            write(base / 'docker-buildx-preflight.json',
+                  {'schema': 1, 'passed': False, 'context': 'colima',
+                   'failure': str(error)})
+            raise
+        write(base / 'docker-buildx-preflight.json',
+              {'schema': 1, 'passed': True, **buildx})
+    sdk = subprocess.check_output(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path'],
+                                  text=True, timeout=20).strip()
+    scratch = full_suite_scratch.create(evidence)
+    common.update(SDKROOT=sdk, TEST_TMPDIR=str(scratch), TMPDIR=str(scratch) + '/')
     if not development_bridge:
         common.update(COMPOSE_PREBUILT_CORE_TEST=native_tests['ComposeCoreTests']['path'],
                       COMPOSE_PREBUILT_PLUGIN_TEST=native_tests['ComposePluginTests']['path'])
@@ -1574,7 +1941,7 @@ def run_original_full_suite(evidence: Path, runner: object, runtime: object,
         write(runner.evidence / 'results.json', runner.rows)
         rows.append(row)
         write(base / (name + '.json'), {'name': name, 'source_sha256': source_hash,
-                                        'status': row['status'], 'log': row['log'],
+                                        'status': row['status'], 'log': str(log.relative_to(evidence)),
                                         'log_sha256': sha(Path(row['log']))})
         removed = ledger.recover(invoke, sources)
         expected = all(expected_case_cleanup_resource(name, resource)
@@ -1621,6 +1988,8 @@ def run_original_full_suite(evidence: Path, runner: object, runtime: object,
         receipt = {'schema': 1, 'target': target, 'passed': True,
                    'parity_cases': len(rows), 'rows': rows,
                    'ledger_sha256': sha(ledger.path)}
+        if buildx is not None:
+            receipt['docker_buildx'] = buildx
         if development_bridge:
             receipt['case'] = rows[0]['fixture']
         write(base / ('development-bridge.json' if development_bridge
@@ -1628,6 +1997,8 @@ def run_original_full_suite(evidence: Path, runner: object, runtime: object,
         return receipt
     receipt = {'passed': True, 'runtime_tests': 27, 'parity_cases': len(rows) - 1,
                'rows': rows, 'ledger_sha256': sha(ledger.path)}
+    if buildx is not None:
+        receipt['docker_buildx'] = buildx
     write(base / 'acceptance.json', receipt)
     return receipt
 
@@ -1635,7 +2006,8 @@ def run_original_full_suite(evidence: Path, runner: object, runtime: object,
 def run_live(evidence: Path, q: dict, plugin: Path, signed: dict,
              q_assets: dict, native_tests: dict, benchmark_reference: dict | None, *,
              development_bridge: bool = False,
-             development_parity: bool = False) -> dict:
+             development_parity: bool = False,
+             development_performance: bool = False) -> dict:
     """Own signed Q release bytes, private plugin and exact host/command leases."""
     modules = q['modules']
     runtime = modules['runtime_benchmark']
@@ -1840,29 +2212,12 @@ def run_live(evidence: Path, q: dict, plugin: Path, signed: dict,
                   {'schema': 1, 'settle_seconds': 5,
                    'inventory_sha256': hashlib.sha256(json.dumps(
                        quiet, sort_keys=True).encode()).hexdigest()})
-            if not (development_bridge or development_parity):
-                image = runtime.ALPINE
-                reference = revalidate_benchmark_reference(evidence, image)
-                if reference != benchmark_reference:
-                    raise RuntimeError('Published historical benchmark changed before live measurements')
-                fixtures = evidence / 'fixtures'
-                fixtures.mkdir()
-                for count in (1, 3):
-                    fixture(fixtures / f'{count}.yml', count, image)
-                result['fixture_sha256'] = {str(count): sha(fixtures / f'{count}.yml') for count in (1, 3)}
-                if result['fixture_sha256'] != reference['workload']['fixtureSHA256']:
-                    raise RuntimeError('Current fixture bytes differ from the published reference')
-                result['budget'] = benchmark_budget()
-                # Only the current signed candidate is timed; Docker rows are immutable evidence.
-                write(runtime_evidence / 'benchmark-host-before.json', benchmark_host_snapshot())
-                measured, warmups = measure_lane(
-                    'candidate', candidate, fixtures, ledger, issue,
-                    runtime_evidence / 'compose-operations.json')
-                write(runtime_evidence / 'benchmark-host-after.json', benchmark_host_snapshot())
-                historical = [{**row, 'historical_reference': True} for row in reference['samples']]
-                result['benchmark_reference'] = json.loads((evidence / 'benchmark-reference.json').read_text())
-                result['benchmark_candidate_warmups'] = warmups
-                result['benchmarks'] = compare(measured + historical, runtime_evidence)
+            if development_performance or not (development_bridge or development_parity):
+                result.update(run_candidate_reference_benchmark(
+                    evidence, runtime, candidate, ledger, issue, benchmark_reference))
+            if development_performance:
+                result['broad_performance_matrix'] = run_broad_performance_matrix(
+                    evidence, runtime, install, plugin, runner)
             result['passed'] = True
         except BaseException as error:
             result['failures'].append(str(error))
@@ -1977,7 +2332,7 @@ def notarize(evidence: Path, plugin: Path, signed: dict, profile: str) -> dict:
                                   text=True, timeout=3600)
     result = json.loads(raw)
     receipt = {'source': signed['source'], 'signed_payload': signed['payload'],
-               'archive': str(archive), 'archive_sha256': sha(archive), 'notary': result,
+               'archive': archive.name, 'archive_sha256': sha(archive), 'notary': result,
                'passed': result.get('status') == 'Accepted'}
     write(evidence / 'notarization.json', receipt)
     if not receipt['passed']:
@@ -2100,6 +2455,20 @@ def ensure_projects_cleared(evidence: Path, ledger: ProjectLedger, q: dict,
                             descriptors: tuple[int, ...], command_lock: Path,
                             *, allow_existing: bool) -> dict:
     """Bind a completed project inventory to exclusive command ownership."""
+    matrix_cleanup = evidence / 'runtime/performance-matrix-cleanup.json'
+    matrix_state_path = evidence / 'runtime/performance-matrix-state.json'
+    if matrix_state_path.is_file():
+        state = json.loads(matrix_state_path.read_text())
+        if (state.get('schema') != 1 or state.get('started') is not True
+                or state.get('completed') is not True
+                or state.get('cleanup_verified') is not True):
+            raise RuntimeError('Broad performance matrix did not complete verified cleanup')
+    if matrix_cleanup.is_file():
+        receipt = json.loads(matrix_cleanup.read_text())
+        if receipt.get('schema') != 1 or receipt.get('verified') is not True:
+            raise RuntimeError('Broad performance matrix cleanup is not verified')
+    elif matrix_state_path.is_file():
+        raise RuntimeError('Broad performance matrix cleanup receipt is missing')
     phase_path = evidence / 'projects-cleared.json'
     if phase_path.exists():
         if not allow_existing:
@@ -2568,9 +2937,11 @@ def verify_qualified_helpers(q: dict) -> None:
             raise RuntimeError('Qualified helper changed during Compose qualification: ' + name)
 
 
-def execute_development(evidence: Path, *, parity: bool) -> dict:
+def execute_development(evidence: Path, *, parity: bool,
+                        performance: bool = False) -> dict:
     """Run selected original parity leaves without producing release acceptance."""
-    target = 'compose-development-parity' if parity else 'compose-development-bridge'
+    target = ('compose-development-parity-performance' if performance else
+              'compose-development-parity' if parity else 'compose-development-bridge')
     mode = {'development_parity': True} if parity else {'development_bridge': True}
     result = {'schema': 1, 'target': target, 'passed': False,
               'source': None, 'q_checkpoint': Q, 'stages': [], 'failures': []}
@@ -2588,19 +2959,27 @@ def execute_development(evidence: Path, *, parity: bool) -> dict:
         signed = sign(evidence, plugin, config.get(
             'signing_identity', q['modules']['runtime_benchmark'].IDENTITY))
         result['signed_candidate'] = signed
+        benchmark_reference = (admit_benchmark_reference(
+            evidence, q['modules']['runtime_benchmark'].ALPINE) if performance else None)
+        if benchmark_reference:
+            result['benchmark_reference_sha256'] = sha(evidence / 'benchmark-reference.json')
         result['live'] = run_live(evidence, q, plugin, signed, assets, native_tests,
-                                  None, **mode)
+                                  benchmark_reference['document'] if benchmark_reference else None,
+                                  development_performance=performance, **mode)
         result['live_sha256'] = sha(evidence / 'live.json')
         verify_source(source, source_identity(ROOT))
         verify_qualified_helpers(q)
         result['passed'] = result['live'].get('passed') is True
         if not result['passed']:
-            raise RuntimeError('Development parity proof or restoration did not pass')
+            label = 'Development parity/performance' if performance else 'Development parity'
+            raise RuntimeError(label + ' proof or restoration did not pass')
     except BaseException as error:
         result['failures'].append(str(error))
         raise
     finally:
-        write(evidence / ('development-parity.json' if parity else 'development-bridge.json'), result)
+        receipt = ('development-parity-performance.json' if performance else
+                   'development-parity.json' if parity else 'development-bridge.json')
+        write(evidence / receipt, result)
     return result
 
 
@@ -2610,6 +2989,10 @@ def execute_development_bridge(evidence: Path) -> dict:
 
 def execute_development_parity(evidence: Path) -> dict:
     return execute_development(evidence, parity=True)
+
+
+def execute_development_parity_performance(evidence: Path) -> dict:
+    return execute_development(evidence, parity=True, performance=True)
 
 
 def main() -> None:
@@ -2630,11 +3013,14 @@ def main() -> None:
                         help='Build and sign a local candidate, run only original Bridge parity, and restore the host; not release qualification')
     action.add_argument('--development-parity', action='store_true',
                         help='Build and sign a local candidate, run all 66 original parity cases, and restore the host; not release qualification')
+    action.add_argument('--development-parity-performance', action='store_true',
+                        help='Build and sign a local candidate, run all 66 original parity cases and the matched four-fixture seven-trial benchmark, then restore the host; no unit, notary or release stages')
     args = parser.parse_args()
     Q_ROOT = existing_directory(parser, '--container-root', args.container_root)
     Q_EVIDENCE = existing_directory(parser, '--q-evidence', args.q_evidence)
     if args.previous_candidate_lock and (args.recover or args.capture_reference
-                                         or args.development_bridge or args.development_parity):
+                                         or args.development_bridge or args.development_parity
+                                         or args.development_parity_performance):
         parser.error('Historical Compose comparison applies only to full qualification')
     evidence = args.evidence.resolve()
     allowed = (OUTPUT, CAPTURE_OUTPUT) if args.recover else (
@@ -2667,6 +3053,10 @@ def main() -> None:
         return
     if args.development_parity:
         outcome = execute_development_parity(evidence)
+        print(json.dumps(outcome, indent=2))
+        return
+    if args.development_parity_performance:
+        outcome = execute_development_parity_performance(evidence)
         print(json.dumps(outcome, indent=2))
         return
     result = {'schema': 1, 'target': 'compose-only-qualify', 'passed': False,

@@ -212,6 +212,10 @@ The unreleased stock Engine adapter also preserves digest-qualified image spelli
 
 The unreleased candidate also records the logical Compose volume key in native and dry-run creation, including custom volume names, and rejects contradictory Docker volume labels before creation. This lets the matching devcontainer API expose and filter volume ownership consistently. [Failing-before/passing-after tests and C03 qualification status](docs/guides/BAZEL.md#compose-volume-ownership) distinguish this correction from a release or measured speed improvement.
 
+For a clean development checkpoint, `make bazel-compose-development-parity-performance` runs the complete 66-case parity suite, the matched four-fixture, seven-trial published-reference benchmark, and all 29 lifecycle/logging matrix fixtures at five repetitions per lane, including remote logging. The broad matrix uses matching 200 MiB service caps for lifecycle and aggregate fixtures and records the bounded fixture hashes separately from historical uncapped samples. It restores the private runtime and host state but does not perform release qualification; see the [Bazel workflow guide](docs/guides/BAZEL.md#current-qualification-checkpoint).
+
+Matrix cleanup inventories use native Container list commands for the candidate and Docker's `ps`/`network ls`/`volume ls` commands for the Colima control lane. The candidate's JSON container records are validated before comparison; Docker-only `ps` options are not sent to the native CLI.
+
 The opt-in Bazel `coverage` target now measures all unit targets plus a 42-case no-runtime CLI harness, with an explicitly identified `unit-cli` receipt and matching 90% gate. Forty cases exercise the native executable; two check harness process cleanup. Tests cover guest arguments, replica/service selection, lifecycle order, build paths, image dependencies, configuration output and declared build provenance. Unit-only measurement remains separate. Neither report replaces live integration or parity; see [coverage scope and retained evidence](docs/guides/BAZEL.md#validated-coverage-evidence).
 
 In this unreleased candidate, `config --output` (including `--variables`) and `convert --output` publish through a private temporary sibling of the destination, then atomically replace the requested file with owner-only permissions (`0600`). This keeps temporary output on the destination volume and protects interpolated configuration values. See [output-file regression evidence](docs/guides/BAZEL.md#configuration-output-on-ssd).
@@ -337,3 +341,5 @@ The Apple-facing drafts under [docs/upstream/](docs/upstream/README.md) are curr
 
 This project uses the Apache License, Version 2.0, matching the license used by
 [`apple/container`](https://github.com/apple/container).
+
+Release checkpoint keys include the existing service-memory and fixture-retention parity inputs; see the [PR 708 check fix](docs/PR-pr708-parity-fingerprint.md).
