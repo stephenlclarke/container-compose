@@ -745,6 +745,8 @@ To deliberately update either pinned Docker reference, change both the Makefile 
 
 ## Package Archive
 
+For a Current VM-init package, pin the Containerization fork commit in `Tools/release/stack-refs.json`. In that component's `guestRuntime` object, record `manifestSHA256` for `guest-runtime.json` and `rootfsSHA256` for `init.rootfs.tar.gz` from its verified `guest-runtime-<full-commit>` GitHub Release. Review both hashes before advancing the consumer. Packaging checks the downloaded bytes and the producer identity before creating the Compose OCI archive. A missing release or pin stops packaging; it does not fall back to an expiring Actions artifact or a source build.
+
 Build the release archive consumed by Homebrew and the install guide:
 
 ```sh

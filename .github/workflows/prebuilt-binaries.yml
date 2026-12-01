@@ -1671,85 +1671,27 @@ jobs:
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
         id: current-init-image
         env:
-          # The workflow token cannot read Actions artifacts from a sibling
-          # repository. This existing cross-repository token is read-only here.
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           CONTAINERIZATION_REF: ${{ steps.stack-refs.outputs.containerization_ref }}
           PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
         shell: bash
         working-directory: container-compose
         run: |
           set -euo pipefail
-          if [[ ! "${CONTAINERIZATION_REF}" =~ ^[0-9a-f]{40}$ ]]; then
-            printf 'Current VM-init authority requires an exact Containerization ref: %s\n' \
-              "${CONTAINERIZATION_REF:-<unset>}" >&2
-            exit 1
-          fi
-          authority_root="${RUNNER_TEMP}/current-vminit-authority"
-          rm -rf -- "${authority_root}"
-          mkdir -p "${authority_root}"
-
-          gh api --paginate --slurp \
-            "repos/stephenlclarke/containerization/actions/workflows/containerization-build.yml/runs?head_sha=${CONTAINERIZATION_REF}&per_page=100" \
-            > "${authority_root}/run-pages.json"
-          jq '[.[].workflow_runs[] | {
-              databaseId: .id,
-              workflowName: .name,
-              headSha: .head_sha,
-              status,
-              conclusion,
-              event,
-              createdAt: .created_at,
-              url: .html_url
-            }]' "${authority_root}/run-pages.json" > "${authority_root}/runs.json"
-          python3 Tools/parity/historical_reconstruction_benchmark.py \
-            run-candidates \
-            --runs "${authority_root}/runs.json" \
-            --revision "${CONTAINERIZATION_REF}" \
-            > "${authority_root}/run-candidates.json"
-
-          run_id=""
-          while IFS= read -r candidate_id; do
-            candidate_run="${authority_root}/run-${candidate_id}.json"
-            candidate_artifacts="${authority_root}/artifacts-${candidate_id}.json"
-            candidate_provenance="${authority_root}/provenance-${candidate_id}.json"
-            jq --argjson id "${candidate_id}" \
-              '.[] | select(.runId == $id)' \
-              "${authority_root}/run-candidates.json" > "${candidate_run}"
-            gh api \
-              "repos/stephenlclarke/containerization/actions/runs/${candidate_id}/artifacts" \
-              > "${candidate_artifacts}"
-            if python3 Tools/parity/historical_reconstruction_benchmark.py \
-              validate-initfs \
-              --run "${candidate_run}" \
-              --artifacts "${candidate_artifacts}" \
-              > "${candidate_provenance}"; then
-              run_id="${candidate_id}"
-              cp "${candidate_provenance}" "${authority_root}/provenance.json"
-              break
-            fi
-          done < <(jq -r '.[].runId' "${authority_root}/run-candidates.json")
-          if [[ -z "${run_id}" ]]; then
-            printf 'no exact, retained initfs artifact exists for Containerization %s\n' \
-              "${CONTAINERIZATION_REF}" >&2
-            exit 1
-          fi
-
-          artifact_id="$(jq -r '.artifactId' "${authority_root}/provenance.json")"
-          artifact_digest="$(jq -r '.artifactDigest' "${authority_root}/provenance.json")"
-          gh api \
-            "repos/stephenlclarke/containerization/actions/artifacts/${artifact_id}/zip" \
-            > "${authority_root}/initfs.zip"
-          python3 Tools/parity/historical_reconstruction_benchmark.py \
-            extract-initfs \
-            --archive "${authority_root}/initfs.zip" \
-            --digest "${artifact_digest}" \
-            --output "${authority_root}/initfs"
+          [[ ${CONTAINERIZATION_REF} =~ ^[0-9a-f]{40}$ ]]
+          authority_root="$(mktemp -d "${RUNNER_TEMP}/current-vminit.XXXXXXXX")"
+          trap 'rm -rf -- "${authority_root}"' EXIT
+          release="https://github.com/stephenlclarke/containerization/releases/download/guest-runtime-${CONTAINERIZATION_REF}"
+          for name in guest-runtime.json init.rootfs.tar.gz; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --retry 3 --output "${authority_root}/${name}" "${release}/${name}"
+          done
+          run_id="$(python3 Tools/release/verify_guest_release.py \
+            Tools/release/stack-refs.json "${CONTAINERIZATION_REF}" "${authority_root}")"
 
           asset="container-vminit-current-${PUBLISH_SHA:0:12}-arm64.oci.tar"
           local_asset="${RUNNER_TEMP}/${asset}"
           python3 Tools/release/create-vminit-oci-archive.py \
-            --rootfs "${authority_root}/initfs/init.rootfs.tar.gz" \
+            --rootfs "${authority_root}/init.rootfs.tar.gz" \
             --output "${local_asset}" \
             --source-url "https://github.com/stephenlclarke/containerization" \
             --reference vminit:container-compose \

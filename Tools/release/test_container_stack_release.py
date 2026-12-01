@@ -2853,9 +2853,10 @@ github_cli() {{
             "# The Makefile passes these sibling checkouts"
         )
         materialize = workflow[materialize_start:materialize_end]
-        self.assertIn("run-candidates", materialize)
-        self.assertIn("validate-initfs", materialize)
-        self.assertIn("extract-initfs", materialize)
+        self.assertIn("releases/download/guest-runtime-${CONTAINERIZATION_REF}", materialize)
+        self.assertIn("verify_guest_release.py", materialize)
+        self.assertNotIn("HOMEBREW_TAP_TOKEN", materialize)
+        self.assertNotIn("/actions/artifacts/", materialize)
         self.assertIn("create-vminit-oci-archive.py", materialize)
         self.assertIn("validate-oci-image-layout.py", materialize)
         self.assertIn("vminit:container-compose", materialize)
