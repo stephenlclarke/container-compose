@@ -21,6 +21,12 @@
 # shared sandbox or BuildKit VM.
 set -euo pipefail
 
+if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ||
+    -f "$HOME/.config/container-stack/pause-host-tests" ]]; then
+    printf 'SKIP: runtime service tests require a GitHub-hosted runner without a local pause\n' >&2
+    exit 77
+fi
+
 if (($# != 4)); then
   printf 'usage: %s {validate|quiesce|resume} CONTAINER_CLI APP_ROOT SERVICE_NAMESPACE\n' "$0" >&2
   exit 2

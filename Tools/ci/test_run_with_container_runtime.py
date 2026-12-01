@@ -37,6 +37,12 @@ LOCK_SCRIPT = ROOT / "Tools" / "ci" / "container-runtime-lock.sh"
 DEFAULT_INIT_IMAGE = "vminit:container-compose"
 
 
+@unittest.skipUnless(
+    os.environ.get("GITHUB_ACTIONS") == "true"
+    and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    and not (Path.home() / ".config/container-stack/pause-host-tests").is_file(),
+    "Runtime service harness tests require GitHub-hosted Actions",
+)
 class RunWithContainerRuntimeTest(unittest.TestCase):
     @staticmethod
     def local_execution_root() -> Path:
