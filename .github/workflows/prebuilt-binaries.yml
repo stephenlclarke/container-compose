@@ -1601,9 +1601,10 @@ jobs:
             printf 'DEVELOPER_ID_KEYCHAIN=%s\n' "${DEVELOPER_ID_KEYCHAIN}"
           } >> "${GITHUB_ENV}"
 
-      - name: Build matched runtime package
+      - name: Fetch matched runtime package
         id: runtime-package
         env:
+          GH_TOKEN: ${{ github.token }}
           PUBLISH_REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
           PUBLISH_REF_NAME: ${{ needs.resolve-publish-context.outputs.ref_name }}
           PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
@@ -1616,26 +1617,12 @@ jobs:
             branch)
               runtime_tag="${RELEASE_TAG}"
               runtime_asset="container-current-${PUBLISH_SHA:0:12}-arm64.tar.gz"
-              runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"
-              make -C container package \
-                BUILD_CONFIGURATION=release \
-                HOMEBREW_ARCHIVE="${runtime_local_asset}" \
-                CODESIGN_OPTS="--force --keychain ${DEVELOPER_ID_KEYCHAIN} --sign ${DEVELOPER_ID_APPLICATION_IDENTITY} --timestamp --options runtime"
-              python3 container-compose/Tools/release/write-sha256-sidecar.py "${runtime_local_asset}"
-              runtime_sha="$(awk '{print $1}' "${runtime_local_asset}.sha256")"
               runtime_version="${FORMULA_VERSION}"
               runtime_repository="${GITHUB_REPOSITORY}"
               ;;
             tag)
               runtime_tag="${PUBLISH_REF_NAME}"
               runtime_asset="container-release-arm64.tar.gz"
-              runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"
-              make -C container package \
-                BUILD_CONFIGURATION=release \
-                HOMEBREW_ARCHIVE="${runtime_local_asset}" \
-                CODESIGN_OPTS="--force --keychain ${DEVELOPER_ID_KEYCHAIN} --sign ${DEVELOPER_ID_APPLICATION_IDENTITY} --timestamp --options runtime"
-              python3 container-compose/Tools/release/write-sha256-sidecar.py "${runtime_local_asset}"
-              runtime_sha="$(awk '{print $1}' "${runtime_local_asset}.sha256")"
               runtime_version="${PUBLISH_REF_NAME}"
               runtime_repository="${GITHUB_REPOSITORY}"
               ;;
@@ -1645,10 +1632,11 @@ jobs:
               ;;
           esac
 
-          if [[ ! "${runtime_sha}" =~ ^[0-9a-f]{64}$ ]]; then
-            printf 'runtime checksum is invalid for %s\n' "${runtime_tag}" >&2
-            exit 1
-          fi
+          runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"
+          bash container-compose/Tools/release/fetch-container-runtime-release.sh \
+            container-compose/Tools/release/stack-refs.json "$runtime_local_asset"
+          python3 container-compose/Tools/release/write-sha256-sidecar.py "${runtime_local_asset}"
+          runtime_sha="$(awk '{print $1}' "${runtime_local_asset}.sha256")"
           if ! tar -tzf "${runtime_local_asset}" >/dev/null; then
             printf 'runtime package archive is corrupt: %s\n' "${runtime_asset}" >&2
             exit 1
@@ -1927,6 +1915,10 @@ jobs:
           fi
           sha256="$(shasum -a 256 "${RUNNER_TEMP}/${ASSET}" | awk '{print $1}')"
           runtime_sha256="$(shasum -a 256 "${{ steps.runtime-package.outputs.local_asset }}" | awk '{print $1}')"
+          if [[ "$runtime_sha256" != "$(jq -er '.components.container.runtimeRelease.sha256' Tools/release/stack-refs.json)" ]]; then
+            printf 'Staged runtime is not the reviewed producer archive.\n' >&2
+            exit 1
+          fi
           printf '%s\n%s\n' \
             "${{ steps.runtime-package.outputs.local_asset }}" \
             "${{ steps.runtime-package.outputs.local_asset }}.sha256" > "${extra_assets}"

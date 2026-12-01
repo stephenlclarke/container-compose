@@ -2535,7 +2535,7 @@ github_cli() {{
         self.assertIn("Require the hosted release authority", repair)
         self.assertIn("candidate-bound Stable Release Authority", repair)
         self.assertIn("render-homebrew-stack-formulae.sh", repair)
-        self.assertNotIn("Build matched runtime package", repair)
+        self.assertNotIn("Fetch matched runtime package", repair)
         self.assertNotIn("Publish GitHub release", repair)
         self.assertNotIn("Attest release package", repair)
 
@@ -4682,10 +4682,10 @@ formula_digest="sha256:${DIGEST}"
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         certificate_step = workflow[
             workflow.index("- name: Install Developer ID application certificate") :
-            workflow.index("- name: Build matched runtime package")
+            workflow.index("- name: Fetch matched runtime package")
         ]
         signing_steps = workflow[
-            workflow.index("- name: Build matched runtime package") :
+            workflow.index("- name: Fetch matched runtime package") :
             workflow.index("- name: Attest release package")
         ]
 
@@ -4709,8 +4709,10 @@ formula_digest="sha256:${DIGEST}"
             '--sign ${DEVELOPER_ID_APPLICATION_IDENTITY}',
             signing_steps,
         )
-        self.assertEqual(workflow.count("--options runtime"), 4)
-        self.assertEqual(workflow.count("--timestamp"), 4)
+        self.assertIn("fetch-container-runtime-release.sh", signing_steps)
+        self.assertNotIn("make -C container package", signing_steps)
+        self.assertEqual(workflow.count("--options runtime"), 2)
+        self.assertEqual(workflow.count("--timestamp"), 2)
         self.assertEqual(
             signing_steps.count("verify-developer-id-archive.sh"),
             2,
