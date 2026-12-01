@@ -564,6 +564,7 @@ class CodeQLLocalTests(unittest.TestCase):
                 ],
             )
 
+    @unittest.skip("Live native-loader test paused pending security review and an isolated runner")
     def test_shell_entry_blocks_native_loader_injection(self) -> None:
         if sys.platform not in {"darwin", "linux"}:
             self.skipTest("native-loader regression supports Darwin and Linux")
