@@ -64,7 +64,7 @@ class FakeOperations:
 
 class ControllerTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir='/Volumes/SSD/q')
+        self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.journal = Path(self.temp.name) / 'controller.json'
         names = ('container-compose-plugin-release-arm64.tar.gz', 'container-release-arm64.tar.gz',
