@@ -1948,12 +1948,17 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
         writer = "Tools/release/write-sha256-sidecar.py"
 
         self.assertIn(f'$(PYTHON) {writer} "$(PLUGIN_ARCHIVE)"', makefile)
-        self.assertEqual(
-            workflow.count(
-                f'python3 container-compose/{writer} "${{runtime_local_asset}}"'
-            ),
-            2,
-        )
+        package_step = workflow.split("- name: Fetch matched runtime package", 1)[1].split(
+            "\n      - name:", 1
+        )[0]
+        lanes, shared = package_step.split("          esac", 1)
+        self.assertIn('runtime_asset="container-current-${PUBLISH_SHA:0:12}-arm64.tar.gz"', lanes)
+        self.assertIn('runtime_asset="container-release-arm64.tar.gz"', lanes)
+        destination = shared.index('runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"')
+        fetch = shared.index("fetch-container-runtime-release.sh")
+        sidecar = shared.index(f'python3 container-compose/{writer} "${{runtime_local_asset}}"')
+        self.assertLess(destination, fetch)
+        self.assertLess(fetch, sidecar)
 
     def test_formula_renderer_uses_an_authenticated_published_release(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
