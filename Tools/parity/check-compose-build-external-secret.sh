@@ -21,6 +21,7 @@
 #
 # OPTIONS:
 #   --strict    Fail when Docker Compose V2, Docker Engine, or container-compose is unavailable.
+#   --keychain-only  Verify the temporary Keychain fixture without Docker or a VM.
 #   -h, --help  Show this help.
 #
 # ENVIRONMENT:
@@ -55,6 +56,7 @@ readonly KEYCHAIN_SERVICE="com.apple.container-compose"
 readonly KEYCHAIN_PASSWORD="container-compose-parity-fixture"
 
 STRICT=0
+KEYCHAIN_ONLY=0
 CONTAINER_COMPOSE="${CONTAINER_COMPOSE:-$REPO_ROOT/.build/debug/compose}"
 CONTAINER_COMPOSE_NORMALIZER="${CONTAINER_COMPOSE_NORMALIZER:-$REPO_ROOT/Tools/compose-normalizer/compose-normalizer}"
 export CONTAINER_COMPOSE_NORMALIZER
@@ -85,6 +87,7 @@ parse_args() {
     while (($# > 0)); do
         case "$1" in
             --strict) STRICT=1; shift ;;
+            --keychain-only) KEYCHAIN_ONLY=1; shift ;;
             -h | --help) usage; exit 0 ;;
             *) error "unknown argument: $1"; usage >&2; return 2 ;;
         esac
@@ -178,12 +181,14 @@ cleanup() {
             --file "$COMPOSE_FILE" \
             down --rmi all --volumes --remove-orphans >/dev/null 2>&1 || true
     fi
-    "$CONTAINER_COMPOSE" \
-        --ansi never \
-        --project-directory "$FIXTURE_DIR" \
-        --project-name "$CONTAINER_PROJECT_NAME" \
-        --file "$COMPOSE_FILE" \
-        down --rmi all --volumes --remove-orphans >/dev/null 2>&1 || true
+    if ((KEYCHAIN_ONLY == 0)); then
+        "$CONTAINER_COMPOSE" \
+            --ansi never \
+            --project-directory "$FIXTURE_DIR" \
+            --project-name "$CONTAINER_PROJECT_NAME" \
+            --file "$COMPOSE_FILE" \
+            down --rmi all --volumes --remove-orphans >/dev/null 2>&1 || true
+    fi
     if ((KEYCHAIN_PROVISIONED == 1)); then
         security delete-generic-password \
             -s "$KEYCHAIN_SERVICE" \
@@ -309,17 +314,7 @@ check_docker_contract() {
     }
 }
 
-check_container_live() {
-    local output
-    if [[ "$CONTAINER_COMPOSE_LIVE" != "1" ]]; then
-        info 'live Apple runtime validation not requested; Docker Compose V2 contract and bake parity passed'
-        return
-    fi
-    if [[ ! -x "$CONTAINER_BINARY" ]] && ! command -v "$CONTAINER_BINARY" >/dev/null 2>&1; then
-        error "matching Apple runtime binary is unavailable: $CONTAINER_BINARY"
-        return 1
-    fi
-    "$CONTAINER_BINARY" system status >/dev/null
+provision_keychain() {
     # This value is a public parity marker, not a credential. An invocation-
     # private, unlocked keychain keeps the fixture noninteractive without
     # changing the access policy of the user's login keychain.
@@ -332,7 +327,20 @@ check_container_live() {
         -w "$EXPECTED_OUTPUT" \
         "$KEYCHAIN_PATH" >/dev/null
     KEYCHAIN_PROVISIONED=1
+}
 
+check_container_live() {
+    local output
+    if [[ "$CONTAINER_COMPOSE_LIVE" != "1" ]]; then
+        info 'live Apple runtime validation not requested; Docker Compose V2 contract and bake parity passed'
+        return
+    fi
+    if [[ ! -x "$CONTAINER_BINARY" ]] && ! command -v "$CONTAINER_BINARY" >/dev/null 2>&1; then
+        error "matching Apple runtime binary is unavailable: $CONTAINER_BINARY"
+        return 1
+    fi
+    "$CONTAINER_BINARY" system status >/dev/null
+    provision_keychain
     EXTERNAL_SECRET_NAME="$KEYCHAIN_ACCOUNT" \
         CONTAINER_BIN="$CONTAINER_BINARY" \
         CONTAINER_COMPOSE_CONTAINER="$CONTAINER_BINARY" \
@@ -359,6 +367,20 @@ check_container_live() {
 
 main() {
     parse_args "$@"
+    if [[ "$CONTAINER_COMPOSE_LIVE" == 1 || "$KEYCHAIN_ONLY" == 1 ]]; then
+        if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ||
+            -f "$HOME/.config/container-stack/pause-host-tests" ]]; then
+            warning 'SKIP: temporary Keychain fixture requires a GitHub-hosted runner without a local pause'
+            return 77
+        fi
+    fi
+    if ((KEYCHAIN_ONLY)); then
+        prepare_work_dir
+        trap cleanup EXIT
+        provision_keychain
+        [[ "$(security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" -w "$KEYCHAIN_PATH")" == "$EXPECTED_OUTPUT" ]]
+        return
+    fi
     detect_docker_compose
     check_tools
     prepare_work_dir

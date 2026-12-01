@@ -228,6 +228,10 @@ jobs:
           path: container-compose
           fetch-depth: 0
 
+      - name: Verify temporary external-secret Keychain fixture
+        working-directory: container-compose
+        run: bash Tools/parity/check-compose-build-external-secret.sh --keychain-only
+
       - name: Select the stock dependency lock
         working-directory: container-compose
         run: cp Package.stock.resolved Package.resolved
