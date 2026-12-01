@@ -417,7 +417,7 @@ class ComposeReleaseTests(unittest.TestCase):
 
     def test_reference_asset_or_accepted_portable_receipt_cannot_change(self) -> None:
         reference = release.read(self.evidence / 'benchmark-reference.json')
-        asset = Path(reference['asset'])
+        asset = self.evidence / reference['asset']
         asset.write_text(asset.read_text() + ' ')
         with self.assertRaisesRegex(RuntimeError, 'reference changed'):
             release.prepare(self.evidence, self.base / 'changed-reference')
