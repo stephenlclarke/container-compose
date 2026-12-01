@@ -34,6 +34,28 @@ class ProductionBoundaryTests(unittest.TestCase):
     def response(self, stdout='', stderr='', code=0):
         return SimpleNamespace(stdout=stdout, stderr=stderr, returncode=code)
 
+    def test_public_pair_preserves_producer_identity_and_dependencies(self):
+        plan = self.ops.plan
+        qassets = {'qualified_container_source': plan['runtimeQualifiedSource'],
+                   'releases': {'runtime': {'repository': 'stephenlclarke/container', 'tag': 'qualified-runtime'}},
+                   'assets': {'runtime': {'sha256': plan['runtimeArchiveSHA256']}},
+                   'provenance': {'runtime': {'payload': {'bin/container': plan['runtimeBinarySHA256']}}}}
+        locks = {'builder': {'sha256': 'f' * 64}}
+        record = publication.runtime_pair_provenance(plan, qassets, locks)
+        self.assertNotEqual(record['runtime']['commit'], record['compose']['commit'])
+        self.assertEqual(record['runtime']['repository'], 'stephenlclarke/container')
+        path = self.root.resolve() / 'pair.json'
+        finalizer.durable(path, record)
+        publication.verify_runtime_pair(path, plan, qassets, locks)
+        for key, replacement in (
+                ('runtime', {**record['runtime'], 'commit': plan['sourceCommit']}),
+                ('originalLocks', {'builder': {'sha256': '0' * 64}}),
+                ('originalProvenance', {})):
+            with self.subTest(key=key):
+                finalizer.durable(path, {**record, key: replacement})
+                with self.assertRaisesRegex(controller.ControllerError, 'public runtime-pair'):
+                    publication.verify_runtime_pair(path, plan, qassets, locks)
+
     def test_missing_buildx_rejects_classic_fallback(self):
         def fake(args, **_kwargs):
             self.commands.append(args)
