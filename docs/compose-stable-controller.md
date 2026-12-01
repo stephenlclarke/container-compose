@@ -29,6 +29,16 @@ Use `compose_release.prepare()` on the completed qualification to produce the ex
 
 Freeze a plan with `schemaVersion=1`, `scope=bazel-compose-stable-release-plan`, repository, semantic `releaseTag=0.16.0`, exact source/tool commits, enhanced runtime profile, qualified runtime source, `legacyStableGateClaim=false`, and `legalClosureComplete=true` only after reviewed closure admission. Include full `{filename: {sha256,bytes}}` asset inventory, qualification/legal/archive-authority hashes, archive/binary hashes, the two public formula hashes (`formulaPairSHA256` keys exactly `container` and `container-compose`), and context/adapter/core hashes. Private paths are executor inputs, not public provenance. The plan hash is the phase receipt binding.
 
+Before freezing the plan, stage `compose-stable-provenance.json` with
+`publish_qualified_compose.stable_provenance(plan, accepted, companion)`.
+Use the accepted product record and the result of
+`compose_release.verified_evidence_companion(qualification, evidence_zip, accepted)`.
+The publisher checks each public parity and benchmark member against the
+accepted run. It binds that evidence to the original signed ZIP, the unchanged
+Compose executable, the final TAR, the archive authority and the runtime-pair
+record. The file does not contain its own digest. Add that digest to the plan
+after staging. It proves qualification, not installation or promotion.
+
 ## Production operation contracts
 
 1. **Admission:** rerun `compose_release.admit`, authenticate original Q files via `q_assets.revalidate` in their correctly path-bound directory, legal closure, finalizer authority, ZIP/TAR tree equivalence, final binary hashes and all asset/formula/context checksums. Require finalizer's accepted notary status. Verify exact source/tool identities, no unresolved failed host lease and full restoration. Preflight the same reduced Docker environment used during live cases: pinned Docker Compose 5.5.1, supported Docker CLI, and working pinned Buildx plugin (`docker buildx version`; builder capability exercised by original checks). A private `DOCKER_CONFIG` must include its plugin closure. Preserve earlier failed/recovered attempts, never relabel them passed.

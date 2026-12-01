@@ -570,6 +570,21 @@ def prepare(evidence: Path, output: Path) -> dict:
     return receipt
 
 
+def verified_evidence_companion(evidence: Path, archive: Path, admitted: dict) -> dict:
+    """Compare public benchmark and parity bytes with the independently accepted run."""
+    members = evidence_members(evidence, admitted)
+    manifest = inspect_evidence(archive, admitted)
+    expected = {}
+    for name, value in members.items():
+        data = canonical_json(value)
+        expected[name] = {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
+    if manifest['files'] != expected:
+        raise RuntimeError('Public release evidence differs from accepted benchmark or parity results')
+    return {'asset': EVIDENCE_NAME, 'sha256': digest(archive),
+            'manifestSHA256': hashlib.sha256(canonical_json(manifest)).hexdigest(),
+            'benchmarkBaseline': baseline_link(members['benchmark.json'])}
+
+
 def publish(prepared: Path) -> dict:
     """Publish only the exact assets prepared from still-accepted local evidence."""
     if not prepared.is_absolute() or not prepared.is_dir():
@@ -589,15 +604,8 @@ def publish(prepared: Path) -> dict:
     assets = (prepared / ARCHIVE_NAME, prepared / PROVENANCE_NAME,
               prepared / EVIDENCE_NAME)
     provenance = read(assets[1])
-    members = evidence_members(evidence, admitted)
-    manifest = inspect_evidence(assets[2], admitted)
-    if (provenance != {**admitted, 'evidenceCompanion': {
-            'asset': EVIDENCE_NAME, 'sha256': digest(assets[2]),
-            'manifestSHA256': hashlib.sha256(canonical_json(manifest)).hexdigest(),
-            'benchmarkBaseline': baseline_link(members['benchmark.json'])}}
-            or manifest['files'] != {name: {'sha256': hashlib.sha256(canonical_json(value)).hexdigest(),
-                                           'bytes': len(canonical_json(value))}
-                                     for name, value in members.items()}):
+    companion = verified_evidence_companion(evidence, assets[2], admitted)
+    if provenance != {**admitted, 'evidenceCompanion': companion}:
         raise RuntimeError('Prepared Compose provenance changed')
     receipt_hashes = {ARCHIVE_NAME: 'archiveSHA256', PROVENANCE_NAME: 'provenanceSHA256',
                       EVIDENCE_NAME: 'evidenceSHA256'}

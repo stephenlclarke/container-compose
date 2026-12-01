@@ -101,6 +101,30 @@ def verify_runtime_pair(path: Path, plan: dict, qassets: dict, locks: dict) -> N
         raise controller.ControllerError('public runtime-pair provenance differs from qualified inputs')
 
 
+def stable_provenance(plan: dict, accepted: dict, companion: dict) -> dict:
+    """Bind the qualified executable to its final archive and public evidence."""
+    if (accepted['source'] != plan['sourceCommit']
+            or accepted['signedPayload']['bin/compose'] != plan['composeBinarySHA256']
+            or companion['sha256'] != plan['assets'][companion['asset']]['sha256']):
+        raise controller.ControllerError('stable package differs from qualified product or evidence')
+    return {
+        'schemaVersion': 1, 'scope': 'compose-stable-qualification-binding',
+        'repository': REPOSITORY, 'tag': plan['releaseTag'], 'commit': accepted['source'],
+        'qualifiedArchiveSHA256': accepted['signedArchiveSHA256'],
+        'binarySHA256': plan['composeBinarySHA256'], 'archiveSHA256': plan['composeArchiveSHA256'],
+        'archiveAuthoritySHA256': plan['archiveAuthoritySHA256'],
+        'runtimePairSHA256': plan['assets']['compose-runtime-pair-provenance.json']['sha256'],
+        'evidenceCompanion': companion,
+    }
+
+
+def verify_stable_provenance(assets: Path, plan: dict, accepted: dict, qualification: Path, release) -> None:
+    companion = release.verified_evidence_companion(qualification, assets / release.EVIDENCE_NAME, accepted)
+    staged = json.loads(finalizer.read(assets / 'compose-stable-provenance.json'))
+    if finalizer.canonical(staged) != finalizer.canonical(stable_provenance(plan, accepted, companion)):
+        raise controller.ControllerError('public stable provenance differs from verified qualification')
+
+
 class ProductionOperations:
     def __init__(self, plan: dict, manifest: dict, manifest_sha: str, *, run=command, libraries=None, manifest_path=None, recover_owned_tap=False):
         self.plan, self.manifest, self.manifest_sha, self.run = plan, manifest, manifest_sha, run
@@ -212,7 +236,10 @@ class ProductionOperations:
     def _admission(self, sha: str) -> dict:
         self.verify_inputs()
         p, m = self.plan, self.manifest
-        accepted = self._libraries['release'].admit(directory(m['qualification']), product_repo=self.source_repo)
+        qualification = directory(m['qualification'])
+        release = self._libraries['release']
+        accepted = release.admit(qualification, product_repo=self.source_repo)
+        verify_stable_provenance(self.assets, p, accepted, qualification, release)
         authority = json.loads(finalizer.read(regular(m['finalizationAuthority'])))
         request = json.loads(finalizer.read(regular(m['finalizationRequest'])))
         notary = json.loads(finalizer.read(regular(m['finalizationNotary'])))
