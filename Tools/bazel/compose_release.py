@@ -345,6 +345,26 @@ def archive_tree(archive: Path) -> dict[str, str]:
     return result
 
 
+def verify_lower_assets(evidence: Path, receipt: dict) -> None:
+    """Recheck the transferred files against checkout pins, not receipt-supplied paths."""
+    names = {'runtime', 'guest', 'builder', 'provenance'}
+    if set(receipt.get('assets', {})) != names or set(receipt.get('releases', {})) != names:
+        raise RuntimeError('Released qualified Container dependency is incomplete')
+    root = evidence / 'q-assets'
+    for name in sorted(names):
+        lock = read_lock(LOCK_DIRECTORY / 'q-assets' / (name + '.lock.json'))
+        expected = {'repository': lock['repository'], 'tag': lock['tag'],
+                    'target_commit': lock['targetCommit']}
+        asset = receipt['assets'][name]
+        path = root / name / lock['asset']
+        if (receipt['releases'][name] != expected or asset.get('sha256') != lock['sha256']
+                or (name in {'runtime', 'provenance'}
+                    and lock['targetCommit'] != receipt['qualified_container_source'])
+                or root.is_symlink() or path.parent.is_symlink() or path.is_symlink()
+                or not path.is_file() or digest(path) != lock['sha256']):
+            raise RuntimeError('Lower published artifact differs from its release pin: ' + name)
+
+
 def admit(evidence: Path) -> dict:
     acceptance = read(evidence / 'acceptance.json')
     source = acceptance.get('source')
@@ -440,13 +460,9 @@ def admit(evidence: Path) -> dict:
             'dependencyNoticesSHA256']:
         raise RuntimeError('Signed archive differs from measured payload or notice inventory')
     q_assets = values['q_assets']
-    if (q_assets.get('qualified_container_source') != acceptance.get('q_checkpoint')
-            or set(q_assets.get('assets', {})) != {'runtime', 'guest', 'builder', 'provenance'}):
+    if q_assets.get('qualified_container_source') != acceptance.get('q_checkpoint'):
         raise RuntimeError('Released qualified Container dependency is incomplete')
-    for name, asset in q_assets['assets'].items():
-        path = Path(asset['path'])
-        if not path.is_file() or path.is_symlink() or digest(path) != asset['sha256']:
-            raise RuntimeError('Lower published artifact changed: ' + name)
+    verify_lower_assets(evidence, q_assets)
     chain = values['compiled_sdk_chain']
     if (chain.get('source') != source or chain.get('profile') != 'enhanced'
             or chain.get('selected_config') != 'prebuilt-container-sdk'

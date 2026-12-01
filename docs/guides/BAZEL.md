@@ -120,6 +120,13 @@ The native graph compiles ComposeRuntimeSPI, ComposeCore, the selected stock/enh
 
 ## Shared workflow
 
+Before preparing a qualified release, Compose checks the runtime, guest, builder
+and provenance files under `q-assets/<component>/` in the evidence directory.
+Their repository, tag, commit and SHA-256 must match the release locks in
+`Tools/bazel/artifacts/q-assets/`. A checksum copied from a qualification report
+alone is not enough. The verifier does not follow a report path to another host
+or directory to find missing bytes.
+
 Shared launcher test scratch is namespaced per canonical workspace, preventing identical test labels in separate repositories from sharing a directory. The tooling digest lock includes this correction and its failing-before/passing-after launcher regression. The original concurrent Compose package smoke `4b88135e-7497-4606-b17f-3d5063b97299` failed when its extracted executable disappeared; that result remains retained. Corrected smoke proof must use the new launcher; the built product archive is not discarded.
 
 ### Compose volume ownership

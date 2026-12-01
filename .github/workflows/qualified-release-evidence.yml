@@ -1,0 +1,29 @@
+name: Qualified Compose release evidence
+
+on:
+  push:
+    branches: [main, build/bazel-workflow]
+    paths: &inputs
+      - '.github/workflows/qualified-release-evidence.yml'
+      - 'Tools/bazel/compose_release.py'
+      - 'Tools/bazel/test_compose_release.py'
+      - 'Tools/bazel/artifacts/q-assets/**'
+      - 'Tools/bazel/artifacts/release_asset.py'
+  pull_request:
+    branches: [main, build/bazel-workflow]
+    paths: *inputs
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    if: github.repository == 'stephenlclarke/container-compose'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify release admission and rejection fixtures
+        run: python3 -m unittest discover -v -s Tools/bazel -p test_compose_release.py

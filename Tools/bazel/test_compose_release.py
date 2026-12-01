@@ -81,11 +81,15 @@ class ComposeReleaseTests(unittest.TestCase):
         self.put('hosted-quality/quality.json', {'passed': True, 'source': SOURCE})
         q_assets = {'qualified_container_source': Q, 'assets': {}, 'releases': {}}
         for name in ('runtime', 'guest', 'builder', 'provenance'):
-            asset = self.evidence / 'q-assets' / (name + '.bin')
-            asset.parent.mkdir(exist_ok=True)
+            asset = self.evidence / 'q-assets' / name / (name + '.bin')
+            asset.parent.mkdir(parents=True, exist_ok=True)
             asset.write_bytes(name.encode())
             q_assets['assets'][name] = {'path': str(asset), 'sha256': release.digest(asset)}
-            q_assets['releases'][name] = {'repository': 'owner/repo', 'tag': name}
+            q_assets['releases'][name] = {'repository': 'owner/repo', 'tag': name, 'target_commit': Q}
+            lock = self.locks / 'q-assets' / (name + '.lock.json')
+            lock.parent.mkdir(exist_ok=True)
+            release.write(lock, {'schema': 1, 'repository': 'owner/repo', 'tag': name,
+                                 'targetCommit': Q, 'asset': asset.name, 'sha256': release.digest(asset)})
         self.put('q-assets/q-assets.json', q_assets)
         chain = {'source': SOURCE, 'profile': 'enhanced',
                  'selected_config': 'prebuilt-container-sdk',
@@ -209,6 +213,27 @@ class ComposeReleaseTests(unittest.TestCase):
                  'portable_benchmark_sha256': release.digest(self.evidence / 'portable-benchmark.json'),
                  'live_sha256': release.digest(self.evidence / 'live.json'),
                  'notarization_sha256': release.digest(self.evidence / 'notarization.json')})
+
+    def test_replacing_lower_bytes_and_receipts_cannot_override_checkout_pin(self) -> None:
+        receipt = self.receipts['q-assets/q-assets.json']
+        guest = receipt['assets']['guest']
+        asset = Path(guest['path'])
+        asset.write_bytes(b'different guest')
+        guest['sha256'] = release.digest(asset)
+        changed = self.put('q-assets/q-assets.json', receipt)
+        acceptance = self.receipts['acceptance.json']
+        acceptance['released_q_assets_sha256'] = release.digest(changed)
+        self.put('acceptance.json', acceptance)
+        with self.assertRaisesRegex(RuntimeError, 'release pin: guest'):
+            release.admit(self.evidence)
+
+    def test_lower_file_cannot_be_supplied_by_an_external_directory(self) -> None:
+        directory = self.evidence / 'q-assets/builder'
+        external = self.base / 'external-builder'
+        directory.rename(external)
+        directory.symlink_to(external, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, 'release pin: builder'):
+            release.admit(self.evidence)
 
     def test_development_receipts_cannot_be_admitted_as_release(self) -> None:
         for target in ('compose-development-bridge', 'compose-development-parity'):
