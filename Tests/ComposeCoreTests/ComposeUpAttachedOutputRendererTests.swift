@@ -67,9 +67,7 @@ struct ComposeUpAttachedOutputRendererTests {
     func preservesFramingBytesTimestampsAndFlushOrder() {
         let currentDate = DateSequence([Date(timeIntervalSince1970: 100), Date(timeIntervalSince1970: 101)])
         let emitted = OutputDataRecorder()
-        let renderer = makeRenderer(timestamps: true, currentDate: { currentDate.next() }) {
-            emitted.append($0)
-        }
+        let renderer = makeRenderer(timestamps: true, currentDate: currentDate.next, emit: emitted.append)
         let firstDate = Date(timeIntervalSince1970: 10)
         let completingDate = Date(timeIntervalSince1970: 20)
 
@@ -111,9 +109,7 @@ struct ComposeUpAttachedOutputRendererTests {
     func usesCurrentDateForEachCompletedLineWithoutRecordTimestamp() {
         let currentDate = DateSequence([Date(timeIntervalSince1970: 30), Date(timeIntervalSince1970: 31)])
         let emitted = OutputDataRecorder()
-        let renderer = makeRenderer(timestamps: true, currentDate: { currentDate.next() }) {
-            emitted.append($0)
-        }
+        let renderer = makeRenderer(timestamps: true, currentDate: currentDate.next, emit: emitted.append)
 
         renderer.append(ComposeLogRecord(stream: .stdout, payload: Data("one\ntwo\n".utf8)))
 
@@ -221,7 +217,8 @@ struct ComposeUpAttachedOutputRendererTests {
         }
         renderer.flush()
         renderer.flush()
-        #expect(emitted.batches.reduce(into: Data()) { $0.append($1) } == Data("api-1 | one\napi-1 | Two\napi-1 | Three\napi-1 | Four".utf8))
+        let expected = Data("api-1 | one\napi-1 | Two\napi-1 | Three\napi-1 | Four".utf8)
+        #expect(emitted.batches.reduce(into: Data()) { $0.append($1) } == expected)
     }
 
     @Test("accepts sliced Data whose indices do not start at zero")
