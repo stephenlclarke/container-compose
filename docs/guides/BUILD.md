@@ -696,6 +696,12 @@ unknown. The harness fails before the expensive matrix when cross-VM logging
 cannot use a reachable bind. This performance matrix is deliberately separate
 from the source-build graph.
 
+The GitHub-hosted macOS runtime job compares the built Compose CLI with the
+checksum-pinned Docker Compose reference. It checks CLI help, resource
+selection, and environment-file handling without a daemon. The job logs the
+SHA-256 of the CLI, normalizer, and stack pins. These are build checks, not
+proof that a release package can start, restart, or clean up a native guest.
+
 Run a focused target directly while iterating:
 
 | Area | Targets |
