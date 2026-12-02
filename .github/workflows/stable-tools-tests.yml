@@ -32,3 +32,60 @@ jobs:
           persist-credentials: false
       - name: Test promotion and restoration with fixtures
         run: make bazel-compose-stable-tools-test
+
+  formula-pair:
+    name: Install the rendered stable formula pair
+    if: github.repository == 'stephenlclarke/container-compose'
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Render a local tap from the reviewed templates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == ARM64 ]]
+          digest=2f3b9585b320bb33ed9d6fd136f35f2524a24f13a7d35e1c3cad790c15a98192
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/0.16.0" |
+            jq -e --arg sha "sha256:$digest" '
+              .draft == false and .prerelease == false and
+              ([.assets[] | select(.name == "container-runtime-notices.tar.gz") | .digest] == [$sha])
+            ' >/dev/null
+          tap="$(mktemp -d "$RUNNER_TEMP/formula-pair.XXXXXXXX")"
+          tap="$(cd "$tap" && pwd -P)"
+          mkdir "$tap/Formula"
+          python3 Tools/release/render_runtime_formula.py --notices-sha256 "$digest" --output "$tap/Formula/container.rb"
+          cp Tools/release/container-compose-bazel.rb.in "$tap/Formula/container-compose.rb"
+          git -C "$tap" init -q
+          git -C "$tap" add Formula
+          git -C "$tap" -c user.name=CI -c user.email=ci@localhost -c commit.gpgsign=false commit -qm 'Render historical pair'
+          brew tap stephenlclarke/tap "$tap"
+          brew trust --tap stephenlclarke/tap
+          for name in container container-compose; do
+            cmp "$tap/Formula/$name.rb" "$(brew --repository stephenlclarke/tap)/Formula/$name.rb"
+          done
+      - name: Audit both rendered formulae
+        run: brew audit --formula --strict stephenlclarke/tap/container stephenlclarke/tap/container-compose
+      - name: Install and check the signed packages without starting services
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install --formula --build-from-source stephenlclarke/tap/container stephenlclarke/tap/container-compose
+          brew postinstall stephenlclarke/tap/container
+          brew test stephenlclarke/tap/container
+          brew test stephenlclarke/tap/container-compose
+          runtime="$(brew --prefix stephenlclarke/tap/container)/libexec"
+          link="$runtime/container-plugins/compose"
+          plugin="$(brew --prefix stephenlclarke/tap/container-compose)/libexec/container-plugins/compose"
+          test -L "$link"
+          test "$link" -ef "$plugin"
+          for binary in "$runtime/bin/container" "$runtime/bin/container-apiserver" \
+                        "$plugin/bin/compose" "$plugin/resources/compose-normalizer"; do
+            codesign --verify --strict "$binary"
+          done
