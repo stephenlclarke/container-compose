@@ -747,6 +747,11 @@ To deliberately update either pinned Docker reference, change both the Makefile 
 
 The matched host runtime comes from the Container fork's signed `container-homebrew-main-release-arm64.tar.gz` archive. Record the producer tag and archive SHA-256 under `components.container.runtimeRelease` (`tag`, `sha256`) in `Tools/release/stack-refs.json`. Both packaging lanes verify the reviewed bytes and the hosted producer attestation against the exact source commit. The runtime is not rebuilt or re-signed. Its checksum must still match after final staging.
 
+K8s is a documentation source, not a runtime dependency. The stable release helper
+pins its tag and commit in `Tools/release/documentation-refs.json`. It stops if the
+newest published K8s release lacks an uploaded ARM64 plugin or its checksum. It
+does not silently select an older release.
+
 For a Current VM-init package, pin the Containerization fork commit in `Tools/release/stack-refs.json`. In that component's `guestRuntime` object, record `manifestSHA256` for `guest-runtime.json` and `archiveSHA256` for `vminit.oci.tar` from its verified `guest-runtime-<full-commit>` GitHub Release. Packaging verifies both files, the producer identity, and that both image names resolve to the published registry digest. It stages the original archive unchanged. A missing release or pin stops packaging; it does not repack a filesystem, use an expiring Actions artifact or build from source.
 
 Build the release archive consumed by Homebrew and the install guide:

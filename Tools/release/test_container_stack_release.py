@@ -2595,6 +2595,44 @@ github_cli() {{
             self.script,
         )
 
+    def test_k8s_documentation_pin_requires_a_complete_published_package(self) -> None:
+        commit = "a" * 40
+        tag = f"homebrew-main-23-{commit[:12]}"
+        archive = "container-k8s-plugin-homebrew-main-release-arm64.tar.gz"
+        stable = "container-k8s-plugin-release-arm64.tar.gz"
+
+        def asset(name: str) -> dict:
+            return {"name": name, "state": "uploaded", "size": 123, "digest": "sha256:" + "b" * 64}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            historical = {"draft": False, "prerelease": False, "tag_name": "0.1.0",
+                          "published_at": "2026-10-01", "assets": [asset(stable), asset(stable + ".sha256")]}
+            for release_tag, prerelease, assets, valid in (
+                (tag, True, [asset(archive), asset(archive + ".sha256")], True),
+                ("0.2.0", False, historical["assets"], True),
+                (tag, True, [], False),
+                (tag, True, [asset(archive)], False),
+                (tag, True, [asset(archive), {**asset(archive + ".sha256"), "size": 0}], False),
+                (tag, True, [{**asset(archive), "digest": None}, asset(archive + ".sha256")], False),
+                ("homebrew-main-23-" + "c" * 12, True, [asset(archive), asset(archive + ".sha256")], False),
+            ):
+                with self.subTest(tag=release_tag, assets=assets):
+                    latest = {**historical, "tag_name": release_tag, "prerelease": prerelease,
+                              "published_at": "2026-12-02", "assets": assets}
+                    (root / "releases.json").write_text(json.dumps([[latest], [historical]]))
+                    result = self.run_release_function(
+                        root, "released_k8s_documentation_authority",
+                        shell_setup='github_cli() { cat "$ROOT/releases.json"; }\n'
+                        + f"git() {{ printf '%s %s\\n' {commit} refs/tags/{release_tag}; }}",
+                    )
+                    if valid:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.splitlines(), [release_tag, commit])
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, "")
+
     def test_release_helper_recovers_from_an_exact_successful_docc_checkpoint(
         self,
     ) -> None:
