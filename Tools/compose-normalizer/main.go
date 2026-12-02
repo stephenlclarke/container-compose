@@ -787,6 +787,7 @@ func appendProjectLoadOptions(options []cli.ProjectOptionsFn, loadOptions projec
 // directory when default file discovery is active. That keeps COMPOSE_FILE
 // paths from .env aligned between installed helpers and source-checkout go run.
 func newProjectOptions(files []string, projectDirectory string, usesDefaultFiles bool, options ...cli.ProjectOptionsFn) (*cli.ProjectOptions, error) {
+	options = append(options, useRemoteProjectDirectory)
 	if !usesDefaultFiles {
 		return cli.NewProjectOptions(files, options...)
 	}
@@ -803,6 +804,20 @@ func newProjectOptions(files []string, projectDirectory string, usesDefaultFiles
 	}()
 
 	return cli.NewProjectOptions(files, options...)
+}
+
+// The caller's directory is a discovery default. A remote Compose file keeps
+// its own project directory for relative env files, builds, and mounts.
+func useRemoteProjectDirectory(options *cli.ProjectOptions) error {
+	for _, path := range options.ConfigPaths {
+		for _, resourceLoader := range options.ResourceLoaders {
+			if resourceLoader.Accept(path) {
+				options.WorkingDir = ""
+				return nil
+			}
+		}
+	}
+	return nil
 }
 
 // normalize copies the compose-go project into the stable JSON shape consumed
@@ -1011,7 +1026,7 @@ func normalizeService(service types.ServiceConfig, secrets map[string]types.Secr
 		Sysctls:                mapMapping(service.Sysctls),
 		StopSignal:             service.StopSignal,
 		StopGracePeriodSeconds: durationSeconds(service.StopGracePeriod),
-		PreStart:               serviceHookValues(service.PreStart),
+		PreStart:               preStartHookValues(service.PreStart),
 		PostStart:              serviceHookValues(service.PostStart),
 		PreStop:                serviceHookValues(service.PreStop),
 		UserNSMode:             service.UserNSMode,
@@ -1137,6 +1152,24 @@ func watchExecHookValue(hook types.ServiceHook) *normalizedWatchExecHook {
 // serviceHookValues copies compose-go lifecycle hooks into the stable JSON
 // shape consumed by Swift.
 func serviceHookValues(hooks []types.ServiceHook) []normalizedServiceHook {
+	if len(hooks) == 0 {
+		return nil
+	}
+	result := make([]normalizedServiceHook, 0, len(hooks))
+	for _, hook := range hooks {
+		result = append(result, normalizedServiceHook{
+			Command:     append([]string(nil), hook.Command...),
+			User:        hook.User,
+			Privileged:  hook.Privileged,
+			WorkingDir:  hook.WorkingDir,
+			Environment: mappingWithEqualsValues(hook.Environment),
+		})
+	}
+	return result
+}
+
+// preStartHookValues preserves init-container fields not used by in-container hooks.
+func preStartHookValues(hooks []types.PreStartHook) []normalizedServiceHook {
 	if len(hooks) == 0 {
 		return nil
 	}
