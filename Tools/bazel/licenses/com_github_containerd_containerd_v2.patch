@@ -10,28 +10,28 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "github.com/containerd/containerd/v2",
-+    package_version = "2.3.5",
++    package_version = "2.4.2",
 +    package_url = "https://github.com/containerd/containerd/v2",
-+    purl = "pkg:golang/github.com/containerd/containerd/v2@v2.3.5",
++    purl = "pkg:golang/github.com/containerd/containerd/v2@v2.4.2",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/github.com/containerd/containerd/v2@v2.3.5",
++    purl = "pkg:golang/github.com/containerd/containerd/v2@v2.4.2",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
 +    package_name = "github.com/containerd/containerd/v2",
-+    package_version = "v2.3.5",
++    package_version = "v2.4.2",
 +    package_url = "https://github.com/containerd/containerd/v2",
 +)
 +license(
 +    name = "cf_notice_1",
 +    license_text = "NOTICE",
 +    package_name = "github.com/containerd/containerd/v2",
-+    package_version = "v2.3.5",
++    package_version = "v2.4.2",
 +    package_url = "https://github.com/containerd/containerd/v2",
 +)
 +

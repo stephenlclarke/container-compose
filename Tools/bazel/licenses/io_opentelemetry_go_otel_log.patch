@@ -9,23 +9,23 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +
 +package_info(
 +    name = "gazelle_generated_package_info",
-+    package_name = "github.com/inhies/go-bytesize",
-+    package_version = "0.0.0-20220417184213-4913239db9cf",
-+    package_url = "https://github.com/inhies/go-bytesize",
-+    purl = "pkg:golang/github.com/inhies/go-bytesize@v0.0.0-20220417184213-4913239db9cf",
++    package_name = "go.opentelemetry.io/otel/log",
++    package_version = "1.47.0",
++    package_url = "https://go.opentelemetry.io/otel/log",
++    purl = "pkg:golang/go.opentelemetry.io/otel/log@v1.47.0",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/github.com/inhies/go-bytesize@v0.0.0-20220417184213-4913239db9cf",
++    purl = "pkg:golang/go.opentelemetry.io/otel/log@v1.47.0",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
-+    package_name = "github.com/inhies/go-bytesize",
-+    package_version = "v0.0.0-20220417184213-4913239db9cf",
-+    package_url = "https://github.com/inhies/go-bytesize",
++    package_name = "go.opentelemetry.io/otel/log",
++    package_version = "v1.47.0",
++    package_url = "https://go.opentelemetry.io/otel/log",
 +)
 +
 diff --git a/REPO.bazel b/REPO.bazel

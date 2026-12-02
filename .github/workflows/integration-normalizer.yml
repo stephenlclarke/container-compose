@@ -1,0 +1,107 @@
+name: Release integration normalizer
+
+on:
+  pull_request:
+    branches: [build/bazel-workflow]
+    paths:
+      - Tools/compose-normalizer/**
+      - Tools/bazel/licenses/**
+      - MODULE.bazel
+      - MODULE.bazel.lock
+      - .bazelversion
+      - .github/workflows/integration-normalizer.yml
+
+permissions:
+  contents: read
+
+jobs:
+  normalizer:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        working-directory: Tools/compose-normalizer
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: Tools/compose-normalizer/go.mod
+          cache-dependency-path: Tools/compose-normalizer/go.sum
+      - name: Check the module lock and run the Go suites
+        run: |
+          go mod tidy -diff
+          go mod verify
+          go test -mod=readonly ./...
+      - name: Check the Apple Silicon helper and its linked modules
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/compose-normalizer"
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -o "$binary" .
+          go version -m "$binary" | tee "$RUNNER_TEMP/normalizer-modules"
+          module=github.com/containerd/containerd/v2
+          selected=$(go list -mod=readonly -m -f '{{.Version}}' "$module")
+          awk -v module="$module" -v version="$selected" \
+            '$1 == "dep" && $2 == module && $3 == version { found++ } END { exit found != 1 }' \
+            "$RUNNER_TEMP/normalizer-modules"
+      - name: Run the compiled helper on Apple Silicon
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = ARM64
+          printf 'services:\n  app:\n    image: busybox:1.37\n' > "$RUNNER_TEMP/compose.yaml"
+          "$RUNNER_TEMP/compose-normalizer" --file "$RUNNER_TEMP/compose.yaml" --project-name release-check |
+            jq -e '.name == "release-check" and .services.app.image == "busybox:1.37"'
+      - name: Record source notices for the Bazel inventory review
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          export CGO_ENABLED=0
+          inventory=../bazel/licenses/inventory.json
+          go mod edit -json | jq -e --slurpfile inventory "$inventory" \
+            '([.Require[] | [.Path,.Version]] | sort) == ([$inventory[0].modules[] | [.module,.version]] | sort)'
+          format='{{with .Module}}{{if .Version}}{{.Path}} {{.Version}}{{end}}{{end}}'
+          {
+            go mod edit -json | jq -r '.Require[] | "\(.Path) \(.Version)"'
+            GOOS=darwin GOARCH=arm64 go list -mod=readonly -deps -f "$format" .
+            GOOS=linux GOARCH=arm64 go list -mod=readonly -deps -f "$format" ./cmd/volume-initializer
+            GOOS=linux GOARCH=amd64 go list -mod=readonly -deps -f "$format" ./cmd/volume-initializer
+          } | sort -u > "$RUNNER_TEMP/modules"
+          while read -r module version; do
+            [[ -n "$module" ]] || continue
+            directory=$(go mod download -json "$module@$version" | jq -er '.Dir')
+            printf '%s %s\n' "$module" "$version"
+            (cd "$directory" && find . -maxdepth 1 -type f \
+              \( -iname 'license*' -o -iname 'notice*' -o -iname 'copying*' -o -iname 'patents*' \) \
+              -exec sha256sum '{}' \; | sort) > "$RUNNER_TEMP/current-notices"
+            cat "$RUNNER_TEMP/current-notices"
+            jq -er --arg mod "$module" '.modules[] | select(.module == $mod) | .notices[]' "$inventory" |
+              LC_ALL=C sort > "$RUNNER_TEMP/expected-names"
+            sed 's/^[0-9a-f]\{64\}  \.\///' "$RUNNER_TEMP/current-notices" |
+              LC_ALL=C sort | diff -u "$RUNNER_TEMP/expected-names" -
+          done < "$RUNNER_TEMP/modules" | tee "$RUNNER_TEMP/normalizer-notices"
+      - name: Build the release helpers with Bazel
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test "$(cat .bazelversion)" = 8.8.0
+          bazel="$RUNNER_TEMP/bazel-8.8.0-linux-x86_64"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/bazelbuild/bazel/releases/download/8.8.0/bazel-8.8.0-linux-x86_64 -o "$bazel"
+          printf '%s  %s\n' ca189f994f632c91c275443b8571652e3ea190fc2437a5798121ba7e5a9a2f29 "$bazel" | sha256sum -c -
+          chmod 700 "$bazel"
+          "$bazel" build --config=release --lockfile_mode=update \
+            --platforms=@rules_go//go/toolchain:darwin_arm64 //Tools/compose-normalizer
+          "$bazel" build --config=release --lockfile_mode=update \
+            //Tools/compose-normalizer/cmd/volume-initializer:compose-volume-initializer-linux-{amd64,arm64}
+          git diff --exit-code -- MODULE.bazel.lock

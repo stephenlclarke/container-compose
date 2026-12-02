@@ -114,7 +114,7 @@ def create_retained_evidence(root: Path) -> tuple[Path, Path]:
     write_json(baseline, baseline_payload())
     write_json(sarif, sarif_payload())
     make_path = Path("/trusted/bin/make")
-    go_path = Path("/trusted/go1.26.3/bin/go")
+    go_path = Path("/trusted/go1.27.4/bin/go")
     build_tools = {
         "make": {
             "path": str(make_path),
@@ -124,7 +124,7 @@ def create_retained_evidence(root: Path) -> tuple[Path, Path]:
         "go": {
             "path": str(go_path),
             "version": codeql.GO_TOOLCHAIN_VERSION,
-            "versionOutput": "go version go1.26.3 linux/amd64",
+            "versionOutput": "go version go1.27.4 linux/amd64",
             "sha256": "e" * 64,
             "archive": {
                 "name": codeql.GO_TOOLCHAIN_PINS["darwin-arm64"].name,
@@ -223,7 +223,7 @@ class CodeQLLocalTests(unittest.TestCase):
         self.assertEqual(codeql.CODEQL_GIT_COMMAND_CONFIG["core.hooksPath"], "/dev/null")
         self.assertEqual(codeql.CODEQL_GIT_COMMAND_CONFIG["protocol.allow"], "never")
         self.assertEqual(codeql.CODEQL_GIT_COMMAND_CONFIG["protocol.ext.allow"], "never")
-        self.assertEqual(codeql.GO_TOOLCHAIN_VERSION, "go1.26.3")
+        self.assertEqual(codeql.GO_TOOLCHAIN_VERSION, "go1.27.4")
         self.assertEqual(codeql.GITHUB_CLI_VERSION, "2.96.0")
         self.assertEqual(
             codeql.BUNDLE_PINS["osx64"].sha256,
@@ -235,15 +235,15 @@ class CodeQLLocalTests(unittest.TestCase):
         )
         self.assertEqual(
             codeql.GO_TOOLCHAIN_PINS["darwin-arm64"].sha256,
-            "875cf54a15311eee2c99b9dd67c68c4a49351d489ab622bf2cfd28c8f2078d3c",
+            "91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4",
         )
         self.assertEqual(
             codeql.GO_TOOLCHAIN_PINS["darwin-amd64"].sha256,
-            "278d580b32e299fe4a9c990fcf2d02acfe538c7e551a6ee18f9c7164573d2c63",
+            "2b799377704ef12db39bd254995d5c348c9cc8d86562ca817724390e56c38f43",
         )
         self.assertEqual(
             codeql.GO_TOOLCHAIN_PINS["linux-amd64"].sha256,
-            "2b2cfc7148493da5e73981bffbf3353af381d5f93e789c82c79aff64962eb556",
+            "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
         )
         self.assertEqual(
             codeql.GITHUB_CLI_PINS["macos-arm64"].sha256,
@@ -272,7 +272,7 @@ class CodeQLLocalTests(unittest.TestCase):
         go_module = (
             MODULE_PATH.parents[1] / "compose-normalizer/go.mod"
         ).read_text(encoding="utf-8")
-        self.assertIn("\ngo 1.26.3\n", go_module)
+        self.assertIn(f"\ngo {codeql.GO_TOOLCHAIN_VERSION.removeprefix('go')}\n", go_module)
         makefile = (MODULE_PATH.parents[2] / "Makefile").read_text(encoding="utf-8")
         self.assertNotIn("CODEQL_PATH", makefile)
         codeql_targets = makefile[
@@ -1200,7 +1200,7 @@ class CodeQLLocalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_root = root / "trusted-make"
-            goroot = root / "go1.26.3"
+            goroot = root / "go1.27.4"
             make = make_root / "make"
             go = goroot / "bin" / "go"
             make.parent.mkdir(parents=True)
@@ -1210,7 +1210,7 @@ class CodeQLLocalTests(unittest.TestCase):
                 encoding="utf-8",
             )
             go.write_text(
-                "#!/bin/sh\nprintf '%s\\n' 'go version go1.26.3 test/arch'\n",
+                "#!/bin/sh\nprintf '%s\\n' 'go version go1.27.4 test/arch'\n",
                 encoding="utf-8",
             )
             make.chmod(0o755)
@@ -1242,7 +1242,7 @@ class CodeQLLocalTests(unittest.TestCase):
             self.assertEqual(build_path, codeql.exact_build_path(go.resolve()))
             self.assertEqual(tools["make"]["path"], str(make.resolve()))
             self.assertEqual(tools["go"]["path"], str(go.resolve()))
-            self.assertEqual(tools["go"]["version"], "go1.26.3")
+            self.assertEqual(tools["go"]["version"], "go1.27.4")
             self.assertEqual(
                 tools["go"]["archive"]["sha256"], go_pin.sha256
             )
@@ -1315,7 +1315,7 @@ class CodeQLLocalTests(unittest.TestCase):
             go_executable = go_source / "bin" / "go"
             go_executable.parent.mkdir(parents=True)
             go_executable.write_text(
-                "#!/bin/sh\nprintf '%s\\n' 'go version go1.26.3 test/arch'\n",
+                "#!/bin/sh\nprintf '%s\\n' 'go version go1.27.4 test/arch'\n",
                 encoding="utf-8",
             )
             go_executable.chmod(0o755)

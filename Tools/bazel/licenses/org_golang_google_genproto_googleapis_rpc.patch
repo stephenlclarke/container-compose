@@ -10,21 +10,21 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "google.golang.org/genproto/googleapis/rpc",
-+    package_version = "0.0.0-20260526163538-3dc84a4a5aaa",
++    package_version = "0.0.0-20261012220534-4341edf3f941",
 +    package_url = "https://google.golang.org/genproto/googleapis/rpc",
-+    purl = "pkg:golang/google.golang.org/genproto/googleapis/rpc@v0.0.0-20260526163538-3dc84a4a5aaa",
++    purl = "pkg:golang/google.golang.org/genproto/googleapis/rpc@v0.0.0-20261012220534-4341edf3f941",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/google.golang.org/genproto/googleapis/rpc@v0.0.0-20260526163538-3dc84a4a5aaa",
++    purl = "pkg:golang/google.golang.org/genproto/googleapis/rpc@v0.0.0-20261012220534-4341edf3f941",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
 +    package_name = "google.golang.org/genproto/googleapis/rpc",
-+    package_version = "v0.0.0-20260526163538-3dc84a4a5aaa",
++    package_version = "v0.0.0-20261012220534-4341edf3f941",
 +    package_url = "https://google.golang.org/genproto/googleapis/rpc",
 +)
 +

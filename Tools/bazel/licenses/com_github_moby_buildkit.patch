@@ -10,21 +10,21 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "github.com/moby/buildkit",
-+    package_version = "0.32.2",
++    package_version = "0.35.0",
 +    package_url = "https://github.com/moby/buildkit",
-+    purl = "pkg:golang/github.com/moby/buildkit@v0.32.2",
++    purl = "pkg:golang/github.com/moby/buildkit@v0.35.0",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/github.com/moby/buildkit@v0.32.2",
++    purl = "pkg:golang/github.com/moby/buildkit@v0.35.0",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
 +    package_name = "github.com/moby/buildkit",
-+    package_version = "v0.32.2",
++    package_version = "v0.35.0",
 +    package_url = "https://github.com/moby/buildkit",
 +)
 +

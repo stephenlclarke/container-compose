@@ -10,28 +10,28 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "golang.org/x/sync",
-+    package_version = "0.22.0",
++    package_version = "0.24.0",
 +    package_url = "https://golang.org/x/sync",
-+    purl = "pkg:golang/golang.org/x/sync@v0.22.0",
++    purl = "pkg:golang/golang.org/x/sync@v0.24.0",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/golang.org/x/sync@v0.22.0",
++    purl = "pkg:golang/golang.org/x/sync@v0.24.0",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
 +    package_name = "golang.org/x/sync",
-+    package_version = "v0.22.0",
++    package_version = "v0.24.0",
 +    package_url = "https://golang.org/x/sync",
 +)
 +license(
 +    name = "cf_notice_1",
 +    license_text = "PATENTS",
 +    package_name = "golang.org/x/sync",
-+    package_version = "v0.22.0",
++    package_version = "v0.24.0",
 +    package_url = "https://golang.org/x/sync",
 +)
 +
