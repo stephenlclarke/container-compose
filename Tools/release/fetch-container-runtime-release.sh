@@ -4,6 +4,7 @@ set -euo pipefail
 
 refs=${1:?expected stack-refs.json}
 output=${2:?expected archive destination}
+compose_lock=${3:?expected Compose Package.resolved}
 producer=stephenlclarke/container
 source_sha="$(jq -er '.components.container | select(.repository == "stephenlclarke/container") | .ref' "$refs")"
 tag="$(jq -er '.components.container.runtimeRelease.tag' "$refs")"
@@ -13,6 +14,24 @@ if ! [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$pinned_sha" =~ ^[0-9a-f]{64}$ &&
     printf 'Invalid Container release identity in %s\n' "$refs" >&2
     exit 1
 fi
+gh api "repos/$producer/contents/Package.resolved?ref=$source_sha" -H 'Accept: application/vnd.github.raw+json' |
+    jq -e --slurpfile consumer "$compose_lock" --slurpfile stack "$refs" --arg source "$source_sha" '
+      def revision($id):
+        [.pins[] | select(.identity == $id)] |
+        if length == 1 and .[0].kind == "remoteSourceControl" and
+           .[0].location == ("https://github.com/stephenlclarke/" + $id + ".git") and
+           (.[0].state.revision | test("^[a-f0-9]{40}$"))
+        then .[0].state.revision else error("invalid fork pin for " + $id) end;
+      . as $runtime | $consumer[0] as $compose | $stack[0].components.containerization as $guest |
+      ($compose | revision("container")) == $source and
+      $guest.repository == "stephenlclarke/containerization" and
+      $guest.ref == ($compose | revision("containerization")) and
+      all("containerization", "container-engine-api"; . as $id |
+          ($runtime | revision($id)) == ($compose | revision($id)))
+    ' >/dev/null || {
+    printf 'Container runtime and Compose dependency locks do not match.\n' >&2
+    exit 1
+}
 asset=container-homebrew-main-release-arm64.tar.gz
 gh api "repos/$producer/releases/tags/$tag" |
     jq -e --arg tag "$tag" '.tag_name == $tag and .draft == false and .prerelease == true and .published_at != null' >/dev/null || {

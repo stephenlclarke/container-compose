@@ -1613,7 +1613,7 @@ jobs:
 
           runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"
           bash container-compose/Tools/release/fetch-container-runtime-release.sh \
-            container-compose/Tools/release/stack-refs.json "$runtime_local_asset"
+            container-compose/Tools/release/stack-refs.json "$runtime_local_asset" container-compose/Package.resolved
           python3 container-compose/Tools/release/write-sha256-sidecar.py "${runtime_local_asset}"
           runtime_sha="$(awk '{print $1}' "${runtime_local_asset}.sha256")"
           if ! tar -tzf "${runtime_local_asset}" >/dev/null; then

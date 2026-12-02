@@ -47,12 +47,6 @@ jobs:
         run: |
           set -euo pipefail
           refs=Tools/release/stack-refs.json
-          source=$(jq -er '.components.container.ref' "$refs")
-          jq -e --arg source "$source" '
-            [.pins[] | select(.identity == "container")] |
-            length == 1 and (.[0] | .location == "https://github.com/stephenlclarke/container.git" and
-                                    .state.revision == $source)
-          ' Package.resolved >/dev/null
           archive="$RUNNER_TEMP/container-homebrew-main-release-arm64.tar.gz"
-          bash Tools/release/fetch-container-runtime-release.sh "$refs" "$archive"
+          bash Tools/release/fetch-container-runtime-release.sh "$refs" "$archive" Package.resolved
           shasum -a 256 "$archive"

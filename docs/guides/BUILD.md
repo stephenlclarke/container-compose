@@ -745,7 +745,7 @@ To deliberately update either pinned Docker reference, change both the Makefile 
 
 ## Package Archive
 
-The matched host runtime comes from the Container fork's signed `container-homebrew-main-release-arm64.tar.gz` archive. Record the producer tag and archive SHA-256 under `components.container.runtimeRelease` (`tag`, `sha256`) in `Tools/release/stack-refs.json`. Both packaging lanes require a published branch prerelease whose tag points to the full pinned commit. They verify the reviewed bytes and the hosted producer attestation against that commit. The runtime is not rebuilt or re-signed. Its checksum must still match after final staging.
+The matched host runtime comes from the Container fork's signed `container-homebrew-main-release-arm64.tar.gz` archive. Record the producer tag and archive SHA-256 under `components.container.runtimeRelease` (`tag`, `sha256`) in `Tools/release/stack-refs.json`. Both packaging lanes require a published branch prerelease whose tag points to the full pinned commit. Before download, they compare the Containerization and Engine API forks and revisions in that commit's `Package.resolved` with Compose's lock. The Containerization revision must also match the stack lock. The lanes verify the reviewed bytes and the hosted producer attestation against the Container commit. The runtime is not rebuilt or re-signed. Its checksum must still match after final staging.
 
 The **Verify released Container runtime** check downloads the same archive on a GitHub-hosted Linux runner and checks it against the Compose package lock. It does not execute the archive or qualify a guest image or native VM case.
 

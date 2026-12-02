@@ -31,7 +31,8 @@ class FetchRuntimeTests(unittest.TestCase):
     def test_only_installs_checksum_and_provenance_matched_bytes(self) -> None:
         for case in (
             "valid", "wrong-repo", "wrong-tag", "draft", "unpublished", "moved-tag",
-            "changed-bytes", "bad-provenance",
+            "changed-bytes", "bad-provenance", "engine-drift", "guest-drift", "apple-pin",
+            "duplicate-pin", "missing-pin", "stack-drift", "consumer-drift",
         ):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
                 work = Path(temporary)
@@ -39,7 +40,27 @@ class FetchRuntimeTests(unittest.TestCase):
                 producer = "stephenlclarke/container"
                 tag = "homebrew-main-9-" + source[:12]
                 refs = work / "refs.json"
-                refs.write_text(json.dumps({"components": {"container": {
+                def pin(identity: str, revision: str) -> dict:
+                    return {"identity": identity, "kind": "remoteSourceControl",
+                            "location": f"https://github.com/stephenlclarke/{identity}.git",
+                            "state": {"revision": revision}}
+
+                compose_lock = work / "Package.resolved"
+                compose_lock.write_text(json.dumps({"pins": [
+                    pin("container", "0" * 40 if case == "consumer-drift" else source),
+                    pin("containerization", "3" * 40), pin("container-engine-api", "4" * 40)]}))
+                engine = pin("container-engine-api", ("5" if case == "engine-drift" else "4") * 40)
+                if case == "apple-pin":
+                    engine["location"] = "https://github.com/apple/container-engine-api.git"
+                runtime_pins = [pin("containerization", ("6" if case == "guest-drift" else "3") * 40)]
+                if case != "missing-pin":
+                    runtime_pins.append(engine)
+                if case == "duplicate-pin":
+                    runtime_pins.append(engine)
+                refs.write_text(json.dumps({"components": {"containerization": {
+                    "repository": "stephenlclarke/containerization",
+                    "ref": ("7" if case == "stack-drift" else "3") * 40,
+                }, "container": {
                     "ref": source,
                     "repository": producer if case != "wrong-repo" else "other/container",
                     "runtimeRelease": {
@@ -54,6 +75,7 @@ set -eu
 asset=container-homebrew-main-release-arm64.tar.gz
 if [ "$1" = api ]; then
     case "$2" in
+        "repos/$PRODUCER/contents/Package.resolved?ref=$SOURCE") printf %s "$PRODUCER_LOCK" ;;
         "repos/$PRODUCER/releases/tags/$TAG") printf %s "$RELEASE_JSON" ;;
         "repos/$PRODUCER/git/ref/tags/$TAG") printf %s "$REF_JSON" ;;
         *) exit 1 ;;
@@ -70,10 +92,11 @@ fi
                 gh.chmod(0o755)
                 output = work / "runtime.tar.gz"
                 result = subprocess.run(
-                    ["bash", str(SCRIPT), str(refs), str(output)],
+                    ["bash", str(SCRIPT), str(refs), str(output), str(compose_lock)],
                     env={
                         "PATH": f"{work}:{os.environ['PATH']}",
                         "SOURCE": source, "TAG": tag, "PRODUCER": producer, "CASE": case,
+                        "PRODUCER_LOCK": json.dumps({"pins": runtime_pins}),
                         "DOWNLOAD_MARKER": str(work / "downloaded"),
                         "RELEASE_JSON": json.dumps({
                             "tag_name": tag, "draft": case == "draft", "prerelease": True,
