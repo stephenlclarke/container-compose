@@ -1,0 +1,63 @@
+name: Release integration normalizer
+
+on:
+  pull_request:
+    branches: [build/bazel-workflow]
+    paths:
+      - Tools/compose-normalizer/**
+      - .github/workflows/integration-normalizer.yml
+
+permissions:
+  contents: read
+
+jobs:
+  normalizer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        working-directory: Tools/compose-normalizer
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: Tools/compose-normalizer/go.mod
+          cache-dependency-path: Tools/compose-normalizer/go.sum
+      - name: Check the module lock and run the Go suites
+        run: |
+          go mod tidy -diff
+          go mod verify
+          go test -mod=readonly ./...
+      - name: Check the Apple Silicon helper and its linked modules
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/compose-normalizer"
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -o "$binary" .
+          go version -m "$binary" | tee "$RUNNER_TEMP/normalizer-modules"
+          module=github.com/containerd/containerd/v2
+          selected=$(go list -mod=readonly -m -f '{{.Version}}' "$module")
+          awk -v module="$module" -v version="$selected" \
+            '$1 == "dep" && $2 == module && $3 == version { found++ } END { exit found != 1 }' \
+            "$RUNNER_TEMP/normalizer-modules"
+      - name: Record source notices for the Bazel inventory review
+        run: |
+          set -euo pipefail
+          export CGO_ENABLED=0
+          format='{{with .Module}}{{if .Version}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}'
+          {
+            GOOS=darwin GOARCH=arm64 go list -mod=readonly -deps -f "$format" .
+            GOOS=linux GOARCH=arm64 go list -mod=readonly -deps -f "$format" ./cmd/volume-initializer
+            GOOS=linux GOARCH=amd64 go list -mod=readonly -deps -f "$format" ./cmd/volume-initializer
+          } | sort -u > "$RUNNER_TEMP/modules"
+          while read -r module version directory; do
+            [[ -n "$module" ]] || continue
+            printf '%s %s\n' "$module" "$version"
+            (cd "$directory" && find . -maxdepth 1 -type f \
+              \( -iname 'license*' -o -iname 'notice*' -o -iname 'copying*' \) \
+              -exec sha256sum '{}' \; | sort)
+          done < "$RUNNER_TEMP/modules" | tee "$RUNNER_TEMP/normalizer-notices"
