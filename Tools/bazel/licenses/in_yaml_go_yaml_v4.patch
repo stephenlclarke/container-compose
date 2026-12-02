@@ -10,28 +10,28 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "go.yaml.in/yaml/v4",
-+    package_version = "4.0.0-rc.6",
++    package_version = "4.0.0",
 +    package_url = "https://go.yaml.in/yaml/v4",
-+    purl = "pkg:golang/go.yaml.in/yaml/v4@v4.0.0-rc.6",
++    purl = "pkg:golang/go.yaml.in/yaml/v4@v4.0.0",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/go.yaml.in/yaml/v4@v4.0.0-rc.6",
++    purl = "pkg:golang/go.yaml.in/yaml/v4@v4.0.0",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
 +    package_name = "go.yaml.in/yaml/v4",
-+    package_version = "v4.0.0-rc.6",
++    package_version = "v4.0.0",
 +    package_url = "https://go.yaml.in/yaml/v4",
 +)
 +license(
 +    name = "cf_notice_1",
 +    license_text = "NOTICE",
 +    package_name = "go.yaml.in/yaml/v4",
-+    package_version = "v4.0.0-rc.6",
++    package_version = "v4.0.0",
 +    package_url = "https://go.yaml.in/yaml/v4",
 +)
 +

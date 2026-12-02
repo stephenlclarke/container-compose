@@ -10,28 +10,28 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "google.golang.org/protobuf",
-+    package_version = "1.36.12-0.20260120151049-f2248ac996af",
++    package_version = "1.36.12",
 +    package_url = "https://google.golang.org/protobuf",
-+    purl = "pkg:golang/google.golang.org/protobuf@v1.36.12-0.20260120151049-f2248ac996af",
++    purl = "pkg:golang/google.golang.org/protobuf@v1.36.12",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/google.golang.org/protobuf@v1.36.12-0.20260120151049-f2248ac996af",
++    purl = "pkg:golang/google.golang.org/protobuf@v1.36.12",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
 +    package_name = "google.golang.org/protobuf",
-+    package_version = "v1.36.12-0.20260120151049-f2248ac996af",
++    package_version = "v1.36.12",
 +    package_url = "https://google.golang.org/protobuf",
 +)
 +license(
 +    name = "cf_notice_1",
 +    license_text = "PATENTS",
 +    package_name = "google.golang.org/protobuf",
-+    package_version = "v1.36.12-0.20260120151049-f2248ac996af",
++    package_version = "v1.36.12",
 +    package_url = "https://google.golang.org/protobuf",
 +)
 +

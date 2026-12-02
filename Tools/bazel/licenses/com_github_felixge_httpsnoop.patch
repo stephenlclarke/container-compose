@@ -10,21 +10,21 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "github.com/felixge/httpsnoop",
-+    package_version = "1.0.4",
++    package_version = "1.1.0",
 +    package_url = "https://github.com/felixge/httpsnoop",
-+    purl = "pkg:golang/github.com/felixge/httpsnoop@v1.0.4",
++    purl = "pkg:golang/github.com/felixge/httpsnoop@v1.1.0",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/github.com/felixge/httpsnoop@v1.0.4",
++    purl = "pkg:golang/github.com/felixge/httpsnoop@v1.1.0",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE.txt",
 +    package_name = "github.com/felixge/httpsnoop",
-+    package_version = "v1.0.4",
++    package_version = "v1.1.0",
 +    package_url = "https://github.com/felixge/httpsnoop",
 +)
 +

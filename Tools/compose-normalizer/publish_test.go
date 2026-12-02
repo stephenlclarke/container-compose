@@ -265,8 +265,8 @@ func TestGeneratePublishImageDigestsOverrideReturnsResolverError(t *testing.T) {
 	project := &types.Project{
 		Services: types.Services{
 			"api": {
-				Name:  "api",
-				Image: "registry.example.com/team/api:latest",
+				Name:          "api",
+				ContainerSpec: types.ContainerSpec{Image: "registry.example.com/team/api:latest"},
 			},
 		},
 	}
@@ -285,12 +285,12 @@ func TestCreatePublishApplicationIndexCopiesImagesInServiceOrder(t *testing.T) {
 	project := &types.Project{
 		Services: types.Services{
 			"worker": {
-				Name:  "worker",
-				Image: "registry.example.com/team/worker:2",
+				Name:          "worker",
+				ContainerSpec: types.ContainerSpec{Image: "registry.example.com/team/worker:2"},
 			},
 			"api": {
-				Name:  "api",
-				Image: "registry.example.com/team/api:1",
+				Name:          "api",
+				ContainerSpec: types.ContainerSpec{Image: "registry.example.com/team/api:1"},
 			},
 		},
 	}
@@ -355,8 +355,8 @@ func TestPublishApplicationIndexPushesApplicationDescriptor(t *testing.T) {
 	project := &types.Project{
 		Services: types.Services{
 			"api": {
-				Name:  "api",
-				Image: "registry.example.com/team/api:1",
+				Name:          "api",
+				ContainerSpec: types.ContainerSpec{Image: "registry.example.com/team/api:1"},
 			},
 		},
 	}
@@ -437,7 +437,7 @@ func TestPushPublishProjectUpdatesComposeAndApplicationDescriptors(t *testing.T)
 			}
 			if test.app {
 				request.project.Services = types.Services{
-					"api": {Name: "api", Image: "registry.example.com/team/api:latest"},
+					"api": {Name: "api", ContainerSpec: types.ContainerSpec{Image: "registry.example.com/team/api:latest"}},
 				}
 				request.options.imageCopier = func(_ context.Context, _ remotes.Resolver, _ reference.Named, _ reference.Named) (spec.Descriptor, error) {
 					return spec.Descriptor{MediaType: spec.MediaTypeImageManifest, Digest: digest.FromBytes([]byte("api")), Size: 3}, nil
@@ -464,8 +464,8 @@ func TestPublishApplicationIndexReturnsPushErrors(t *testing.T) {
 	project := &types.Project{
 		Services: types.Services{
 			"api": {
-				Name:  "api",
-				Image: "registry.example.com/team/api:1",
+				Name:          "api",
+				ContainerSpec: types.ContainerSpec{Image: "registry.example.com/team/api:1"},
 			},
 		},
 	}
@@ -517,8 +517,8 @@ func TestCreatePublishApplicationIndexRejectsInvalidServiceImage(t *testing.T) {
 	project := &types.Project{
 		Services: types.Services{
 			"api": {
-				Name:  "api",
-				Image: "bad reference with spaces",
+				Name:          "api",
+				ContainerSpec: types.ContainerSpec{Image: "bad reference with spaces"},
 			},
 		},
 	}
@@ -537,8 +537,8 @@ func TestCreatePublishApplicationIndexWrapsCopyErrors(t *testing.T) {
 	project := &types.Project{
 		Services: types.Services{
 			"api": {
-				Name:  "api",
-				Image: "registry.example.com/team/api:1",
+				Name:          "api",
+				ContainerSpec: types.ContainerSpec{Image: "registry.example.com/team/api:1"},
 			},
 		},
 	}
@@ -787,9 +787,11 @@ services:
 		ComposeFiles: []string{composeFile},
 		Services: types.Services{
 			"api": {
-				Name:     "api",
-				Image:    "alpine",
-				EnvFiles: []types.EnvFile{{Path: envFile, Required: true}},
+				Name: "api",
+				ContainerSpec: types.ContainerSpec{
+					Image:    "alpine",
+					EnvFiles: []types.EnvFile{{Path: envFile, Required: true}},
+				},
 			},
 		},
 		Configs: types.Configs{
@@ -826,9 +828,11 @@ func TestPublishSensitiveDataPreflightCancellation(t *testing.T) {
 		ComposeFiles: []string{composeFile},
 		Services: types.Services{
 			"api": {
-				Name:     "api",
-				Image:    "alpine",
-				EnvFiles: []types.EnvFile{{Path: envFile, Required: true}},
+				Name: "api",
+				ContainerSpec: types.ContainerSpec{
+					Image:    "alpine",
+					EnvFiles: []types.EnvFile{{Path: envFile, Required: true}},
+				},
 			},
 		},
 	}
