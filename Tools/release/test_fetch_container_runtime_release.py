@@ -29,7 +29,10 @@ SCRIPT = Path(__file__).with_name("fetch-container-runtime-release.sh")
 
 class FetchRuntimeTests(unittest.TestCase):
     def test_only_installs_checksum_and_provenance_matched_bytes(self) -> None:
-        for case in ("valid", "wrong-repo", "wrong-tag", "changed-bytes", "bad-provenance"):
+        for case in (
+            "valid", "wrong-repo", "wrong-tag", "draft", "unpublished", "moved-tag",
+            "changed-bytes", "bad-provenance",
+        ):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
                 work = Path(temporary)
                 source = "1" * 40
@@ -49,8 +52,15 @@ class FetchRuntimeTests(unittest.TestCase):
                 gh.write_text("""#!/bin/sh
 set -eu
 asset=container-homebrew-main-release-arm64.tar.gz
-if [ "$1" = release ]; then
+if [ "$1" = api ]; then
+    case "$2" in
+        "repos/$PRODUCER/releases/tags/$TAG") printf %s "$RELEASE_JSON" ;;
+        "repos/$PRODUCER/git/ref/tags/$TAG") printf %s "$REF_JSON" ;;
+        *) exit 1 ;;
+    esac
+elif [ "$1" = release ]; then
     test "$*" = "release download $TAG --repo $PRODUCER --pattern $asset --dir ${9}"
+    touch "$DOWNLOAD_MARKER"
     printf %s "$PAYLOAD" > "${9}/$asset"
 else
     test "$*" = "attestation verify $3 --repo $PRODUCER --signer-workflow $PRODUCER/.github/workflows/prebuilt-binaries.yml --source-ref refs/heads/main --source-digest $SOURCE --deny-self-hosted-runners"
@@ -64,6 +74,15 @@ fi
                     env={
                         "PATH": f"{work}:{os.environ['PATH']}",
                         "SOURCE": source, "TAG": tag, "PRODUCER": producer, "CASE": case,
+                        "DOWNLOAD_MARKER": str(work / "downloaded"),
+                        "RELEASE_JSON": json.dumps({
+                            "tag_name": tag, "draft": case == "draft", "prerelease": True,
+                            "published_at": None if case == "unpublished" else "2026-12-01T00:00:00Z",
+                        }),
+                        "REF_JSON": json.dumps({
+                            "ref": f"refs/tags/{tag}",
+                            "object": {"type": "commit", "sha": "2" * 40 if case == "moved-tag" else source},
+                        }),
                         "PAYLOAD": "modified" if case == "changed-bytes" else "fixture",
                     },
                     capture_output=True, text=True, check=False,
@@ -74,3 +93,7 @@ fi
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse(output.exists())
+                self.assertEqual(
+                    (work / "downloaded").exists(),
+                    case in {"valid", "changed-bytes", "bad-provenance"},
+                )
