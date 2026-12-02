@@ -1,7 +1,7 @@
 diff --git a/BUILD.bazel b/BUILD.bazel
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,33 @@
 +# Metadata-only overlay; upstream source and dependency versions are unchanged.
 +load("@rules_license//rules:license.bzl", "license")
 +load("@rules_license//rules:package_info.bzl", "package_info")
@@ -9,34 +9,42 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +
 +package_info(
 +    name = "gazelle_generated_package_info",
-+    package_name = "github.com/hashicorp/errwrap",
-+    package_version = "1.1.0",
-+    package_url = "https://github.com/hashicorp/errwrap",
-+    purl = "pkg:golang/github.com/hashicorp/errwrap@v1.1.0",
++    package_name = "go.yaml.in/yaml/v3",
++    package_version = "3.0.6",
++    package_url = "https://go.yaml.in/yaml/v3",
++    purl = "pkg:golang/go.yaml.in/yaml/v3@v3.0.6",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/github.com/hashicorp/errwrap@v1.1.0",
++    purl = "pkg:golang/go.yaml.in/yaml/v3@v3.0.6",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
-+    package_name = "github.com/hashicorp/errwrap",
-+    package_version = "v1.1.0",
-+    package_url = "https://github.com/hashicorp/errwrap",
++    package_name = "go.yaml.in/yaml/v3",
++    package_version = "v3.0.6",
++    package_url = "https://go.yaml.in/yaml/v3",
++)
++license(
++    name = "cf_notice_1",
++    license_text = "NOTICE",
++    package_name = "go.yaml.in/yaml/v3",
++    package_version = "v3.0.6",
++    package_url = "https://go.yaml.in/yaml/v3",
 +)
 +
 diff --git a/REPO.bazel b/REPO.bazel
 new file mode 100644
 --- /dev/null
 +++ b/REPO.bazel
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,8 @@
 +repo(
 +    default_package_metadata = [
 +        "//:gazelle_generated_package_info",
 +        "//:package_metadata",
 +        "//:cf_notice_0",
++        "//:cf_notice_1",
 +    ],
 +)

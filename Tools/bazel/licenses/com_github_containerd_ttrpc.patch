@@ -10,21 +10,21 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "github.com/containerd/ttrpc",
-+    package_version = "1.2.9",
++    package_version = "1.2.10",
 +    package_url = "https://github.com/containerd/ttrpc",
-+    purl = "pkg:golang/github.com/containerd/ttrpc@v1.2.9",
++    purl = "pkg:golang/github.com/containerd/ttrpc@v1.2.10",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/github.com/containerd/ttrpc@v1.2.9",
++    purl = "pkg:golang/github.com/containerd/ttrpc@v1.2.10",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
 +    package_name = "github.com/containerd/ttrpc",
-+    package_version = "v1.2.9",
++    package_version = "v1.2.10",
 +    package_url = "https://github.com/containerd/ttrpc",
 +)
 +

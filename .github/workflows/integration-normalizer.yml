@@ -5,6 +5,10 @@ on:
     branches: [build/bazel-workflow]
     paths:
       - Tools/compose-normalizer/**
+      - Tools/bazel/licenses/**
+      - MODULE.bazel
+      - MODULE.bazel.lock
+      - .bazelversion
       - .github/workflows/integration-normalizer.yml
 
 permissions:
@@ -27,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
@@ -61,6 +66,9 @@ jobs:
         run: |
           set -euo pipefail
           export CGO_ENABLED=0
+          inventory=../bazel/licenses/inventory.json
+          go mod edit -json | jq -e --slurpfile inventory "$inventory" \
+            '([.Require[] | [.Path,.Version]] | sort) == ([$inventory[0].modules[] | [.module,.version]] | sort)'
           format='{{with .Module}}{{if .Version}}{{.Path}} {{.Version}}{{end}}{{end}}'
           {
             go mod edit -json | jq -r '.Require[] | "\(.Path) \(.Version)"'
@@ -74,5 +82,26 @@ jobs:
             printf '%s %s\n' "$module" "$version"
             (cd "$directory" && find . -maxdepth 1 -type f \
               \( -iname 'license*' -o -iname 'notice*' -o -iname 'copying*' -o -iname 'patents*' \) \
-              -exec sha256sum '{}' \; | sort)
+              -exec sha256sum '{}' \; | sort) > "$RUNNER_TEMP/current-notices"
+            cat "$RUNNER_TEMP/current-notices"
+            jq -er --arg mod "$module" '.modules[] | select(.module == $mod) | .notices[]' "$inventory" |
+              LC_ALL=C sort > "$RUNNER_TEMP/expected-names"
+            sed 's/^[0-9a-f]\{64\}  \.\///' "$RUNNER_TEMP/current-notices" |
+              LC_ALL=C sort | diff -u "$RUNNER_TEMP/expected-names" -
           done < "$RUNNER_TEMP/modules" | tee "$RUNNER_TEMP/normalizer-notices"
+      - name: Build the release helpers with Bazel
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test "$(cat .bazelversion)" = 8.8.0
+          bazel="$RUNNER_TEMP/bazel-8.8.0-linux-x86_64"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/bazelbuild/bazel/releases/download/8.8.0/bazel-8.8.0-linux-x86_64 -o "$bazel"
+          printf '%s  %s\n' ca189f994f632c91c275443b8571652e3ea190fc2437a5798121ba7e5a9a2f29 "$bazel" | sha256sum -c -
+          chmod 700 "$bazel"
+          "$bazel" build --config=release --lockfile_mode=update \
+            --platforms=@rules_go//go/toolchain:darwin_arm64 //Tools/compose-normalizer
+          "$bazel" build --config=release --lockfile_mode=update \
+            //Tools/compose-normalizer/cmd/volume-initializer:compose-volume-initializer-linux-{amd64,arm64}
+          git diff --exit-code -- MODULE.bazel.lock

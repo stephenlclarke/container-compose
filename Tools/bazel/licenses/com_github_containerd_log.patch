@@ -10,21 +10,21 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "github.com/containerd/log",
-+    package_version = "0.1.0",
++    package_version = "0.2.0",
 +    package_url = "https://github.com/containerd/log",
-+    purl = "pkg:golang/github.com/containerd/log@v0.1.0",
++    purl = "pkg:golang/github.com/containerd/log@v0.2.0",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/github.com/containerd/log@v0.1.0",
++    purl = "pkg:golang/github.com/containerd/log@v0.2.0",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
 +    package_name = "github.com/containerd/log",
-+    package_version = "v0.1.0",
++    package_version = "v0.2.0",
 +    package_url = "https://github.com/containerd/log",
 +)
 +

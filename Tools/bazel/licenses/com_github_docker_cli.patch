@@ -10,28 +10,28 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "github.com/docker/cli",
-+    package_version = "29.7.2+incompatible",
++    package_version = "29.10.0+incompatible",
 +    package_url = "https://github.com/docker/cli",
-+    purl = "pkg:golang/github.com/docker/cli@v29.7.2+incompatible",
++    purl = "pkg:golang/github.com/docker/cli@v29.10.0+incompatible",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/github.com/docker/cli@v29.7.2+incompatible",
++    purl = "pkg:golang/github.com/docker/cli@v29.10.0+incompatible",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
 +    package_name = "github.com/docker/cli",
-+    package_version = "v29.7.2+incompatible",
++    package_version = "v29.10.0+incompatible",
 +    package_url = "https://github.com/docker/cli",
 +)
 +license(
 +    name = "cf_notice_1",
 +    license_text = "NOTICE",
 +    package_name = "github.com/docker/cli",
-+    package_version = "v29.7.2+incompatible",
++    package_version = "v29.10.0+incompatible",
 +    package_url = "https://github.com/docker/cli",
 +)
 +
