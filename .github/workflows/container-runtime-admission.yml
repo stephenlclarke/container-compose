@@ -1,0 +1,52 @@
+#===----------------------------------------------------------------------===#
+# Copyright © 2026 container-compose project authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#   https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#===----------------------------------------------------------------------===#
+
+name: Verify released Container runtime
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &inputs
+      - '.github/workflows/container-runtime-admission.yml'
+      - 'Tools/release/fetch-container-runtime-release.sh'
+      - 'Tools/release/stack-refs.json'
+      - 'Package.resolved'
+  push:
+    branches: [main]
+    paths: *inputs
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  download:
+    if: github.repository == 'stephenlclarke/container-compose'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify the published archive against the Compose lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          refs=Tools/release/stack-refs.json
+          archive="$RUNNER_TEMP/container-homebrew-main-release-arm64.tar.gz"
+          bash Tools/release/fetch-container-runtime-release.sh "$refs" "$archive" Package.resolved
+          shasum -a 256 "$archive"

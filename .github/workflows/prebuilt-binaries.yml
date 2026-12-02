@@ -662,7 +662,7 @@ jobs:
       - name: Require exact Current VM-init authority
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
         env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         working-directory: container-compose
         shell: bash
         run: |
@@ -679,48 +679,25 @@ jobs:
 
           authority_root="${RUNNER_TEMP}/current-vminit-preflight"
           mkdir -p "${authority_root}"
-          gh api --paginate --slurp \
-            "repos/stephenlclarke/containerization/actions/workflows/containerization-build.yml/runs?head_sha=${containerization_ref}&per_page=100" \
-            > "${authority_root}/run-pages.json"
-          jq '[.[].workflow_runs[] | {
-            databaseId: .id,
-            workflowName: .name,
-            headSha: .head_sha,
-            status,
-            conclusion,
-            event,
-            createdAt: .created_at,
-            url: .html_url
-          }]' "${authority_root}/run-pages.json" > "${authority_root}/runs.json"
-          python3 Tools/parity/historical_reconstruction_benchmark.py \
-            run-candidates \
-            --runs "${authority_root}/runs.json" \
-            --revision "${containerization_ref}" \
-            > "${authority_root}/run-candidates.json"
-
-          authority_found=false
-          while IFS= read -r run_id; do
-            candidate_run="${authority_root}/run-${run_id}.json"
-            candidate_artifacts="${authority_root}/artifacts-${run_id}.json"
-            jq --argjson id "${run_id}" \
-              '.[] | select(.runId == $id)' \
-              "${authority_root}/run-candidates.json" > "${candidate_run}"
-            gh api \
-              "repos/stephenlclarke/containerization/actions/runs/${run_id}/artifacts" \
-              > "${candidate_artifacts}"
-            if python3 Tools/parity/historical_reconstruction_benchmark.py \
-              validate-initfs \
-              --run "${candidate_run}" \
-              --artifacts "${candidate_artifacts}" >/dev/null; then
-              authority_found=true
-              break
-            fi
-          done < <(jq -r '.[].runId' "${authority_root}/run-candidates.json")
-          if [[ "${authority_found}" != "true" ]]; then
-            printf 'no exact, retained initfs artifact exists for Containerization %s\n' \
-              "${containerization_ref}" >&2
-            exit 1
-          fi
+          repo=stephenlclarke/containerization
+          tag="guest-runtime-${containerization_ref}"
+          gh api "repos/$repo/git/ref/tags/$tag" | jq -e --arg ref "$containerization_ref" \
+            '.object.type == "commit" and .object.sha == $ref' >/dev/null
+          gh api "repos/$repo/releases/tags/$tag" > "$authority_root/release.json"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+            "https://github.com/$repo/releases/download/$tag/guest-runtime.json" \
+            -o "$authority_root/guest-runtime.json"
+          run_id="$(python3 Tools/release/verify_guest_release.py Tools/release/stack-refs.json \
+            "$containerization_ref" "$authority_root" --preflight-release "$authority_root/release.json")"
+          gh api "repos/$repo/actions/runs/$run_id" | jq -e --arg ref "$containerization_ref" --arg repo "$repo" '
+            .head_sha == $ref and .head_repository.full_name == $repo and .head_branch == "main" and
+            .event == "push" and .path == ".github/workflows/containerization-build.yml" and
+            .status == "completed" and .conclusion == "success"' >/dev/null
+          gh run view "$run_id" --repo "$repo" --json jobs | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] |
+            index("containerization / Build guest initfs") != null and
+            index("containerization / Build and Test repo") != null' >/dev/null
+          expected_digest="$(jq -er '.image | split("@")[1]' "$authority_root/guest-runtime.json")"
 
           public_authority=false
           for attempt in {1..12}; do
@@ -731,10 +708,12 @@ jobs:
                   | jq -er '.token'
               )" \
               && curl --fail --silent --show-error --head \
-                --output /dev/null \
+                --output "$authority_root/registry-headers" \
                 --header "Authorization: Bearer ${anonymous_token}" \
                 --header 'Accept: application/vnd.oci.image.index.v1+json' \
-                "https://ghcr.io/v2/stephenlclarke/containerization/vminit/manifests/${containerization_ref}"; then
+                "https://ghcr.io/v2/stephenlclarke/containerization/vminit/manifests/${containerization_ref}" \
+              && awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, "", $2); print $2 }' \
+                "$authority_root/registry-headers" | grep -Fx "$expected_digest" >/dev/null; then
               public_authority=true
               break
             fi
@@ -938,29 +917,21 @@ jobs:
        needs.codeql-release.result == 'success')
     # Signing and packaging target the native macOS/ARM64 runtime. Live demo
     # recording is deliberately handled by its own recoverable workflow.
-    runs-on: [self-hosted, macOS, ARM64, container-compose-release, container-compose-current]
+    runs-on: macos-26
     timeout-minutes: 120
     steps:
-      - name: Enforce local storage lifetime boundaries
+      - name: Require hosted Apple Silicon for packaging
+        env:
+          PACKAGING_ENVIRONMENT: ${{ runner.environment }}
         shell: bash
         run: |
           set -euo pipefail
-          for transient in "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}"; do
-            resolved="$(cd "${transient}" && pwd -P)"
-            [[ "${resolved}" == /Volumes/SSD/* ]] || {
-              printf 'self-hosted transient path is not on /Volumes/SSD: %s\n' \
-                "${resolved}" >&2
-              exit 1
-            }
-          done
-          retained="${CONTAINER_FAMILY_RETAINED_ROOT:-${HOME}/Library/Application Support/ContainerFamily/retained}"
-          case "${retained}" in
-            /Volumes/SSD|/Volumes/SSD/*)
-              printf 'retained release state must be on the internal disk: %s\n' \
-                "${retained}" >&2
-              exit 1
-              ;;
-          esac
+          if [[ "${PACKAGING_ENVIRONMENT}" != github-hosted || "${RUNNER_OS}" != macOS || "${RUNNER_ARCH}" != ARM64 ]]; then
+            printf 'Packaging requires a GitHub-hosted Apple Silicon Mac.\n' >&2
+            exit 1
+          fi
+          staging="$(mktemp -d "${RUNNER_TEMP}/compose-release.XXXXXXXX")"
+          printf 'CONTAINER_FAMILY_RETAINED_ROOT=%s\n' "${staging}" >> "${GITHUB_ENV}"
 
       - name: Checkout container-compose
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1333,7 +1304,7 @@ jobs:
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         run: |
           set -euo pipefail
-          retained_root="${CONTAINER_FAMILY_RETAINED_ROOT:-${HOME}/Library/Application Support/ContainerFamily/retained}"
+          retained_root="${CONTAINER_FAMILY_RETAINED_ROOT:?hosted staging directory required}"
           retained_archive="$(
             python3 release-tools/Tools/release/retain-local-release-assets.py path \
               --root "${retained_root}" --version "${PUBLISH_REF_NAME}" \
@@ -1601,9 +1572,10 @@ jobs:
             printf 'DEVELOPER_ID_KEYCHAIN=%s\n' "${DEVELOPER_ID_KEYCHAIN}"
           } >> "${GITHUB_ENV}"
 
-      - name: Build matched runtime package
+      - name: Fetch matched runtime package
         id: runtime-package
         env:
+          GH_TOKEN: ${{ github.token }}
           PUBLISH_REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
           PUBLISH_REF_NAME: ${{ needs.resolve-publish-context.outputs.ref_name }}
           PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
@@ -1616,26 +1588,12 @@ jobs:
             branch)
               runtime_tag="${RELEASE_TAG}"
               runtime_asset="container-current-${PUBLISH_SHA:0:12}-arm64.tar.gz"
-              runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"
-              make -C container package \
-                BUILD_CONFIGURATION=release \
-                HOMEBREW_ARCHIVE="${runtime_local_asset}" \
-                CODESIGN_OPTS="--force --keychain ${DEVELOPER_ID_KEYCHAIN} --sign ${DEVELOPER_ID_APPLICATION_IDENTITY} --timestamp --options runtime"
-              python3 container-compose/Tools/release/write-sha256-sidecar.py "${runtime_local_asset}"
-              runtime_sha="$(awk '{print $1}' "${runtime_local_asset}.sha256")"
               runtime_version="${FORMULA_VERSION}"
               runtime_repository="${GITHUB_REPOSITORY}"
               ;;
             tag)
               runtime_tag="${PUBLISH_REF_NAME}"
               runtime_asset="container-release-arm64.tar.gz"
-              runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"
-              make -C container package \
-                BUILD_CONFIGURATION=release \
-                HOMEBREW_ARCHIVE="${runtime_local_asset}" \
-                CODESIGN_OPTS="--force --keychain ${DEVELOPER_ID_KEYCHAIN} --sign ${DEVELOPER_ID_APPLICATION_IDENTITY} --timestamp --options runtime"
-              python3 container-compose/Tools/release/write-sha256-sidecar.py "${runtime_local_asset}"
-              runtime_sha="$(awk '{print $1}' "${runtime_local_asset}.sha256")"
               runtime_version="${PUBLISH_REF_NAME}"
               runtime_repository="${GITHUB_REPOSITORY}"
               ;;
@@ -1645,10 +1603,11 @@ jobs:
               ;;
           esac
 
-          if [[ ! "${runtime_sha}" =~ ^[0-9a-f]{64}$ ]]; then
-            printf 'runtime checksum is invalid for %s\n' "${runtime_tag}" >&2
-            exit 1
-          fi
+          runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"
+          bash container-compose/Tools/release/fetch-container-runtime-release.sh \
+            container-compose/Tools/release/stack-refs.json "$runtime_local_asset" container-compose/Package.resolved
+          python3 container-compose/Tools/release/write-sha256-sidecar.py "${runtime_local_asset}"
+          runtime_sha="$(awk '{print $1}' "${runtime_local_asset}.sha256")"
           if ! tar -tzf "${runtime_local_asset}" >/dev/null; then
             printf 'runtime package archive is corrupt: %s\n' "${runtime_asset}" >&2
             exit 1
@@ -1671,90 +1630,29 @@ jobs:
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
         id: current-init-image
         env:
-          # The workflow token cannot read Actions artifacts from a sibling
-          # repository. This existing cross-repository token is read-only here.
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           CONTAINERIZATION_REF: ${{ steps.stack-refs.outputs.containerization_ref }}
           PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
         shell: bash
         working-directory: container-compose
         run: |
           set -euo pipefail
-          if [[ ! "${CONTAINERIZATION_REF}" =~ ^[0-9a-f]{40}$ ]]; then
-            printf 'Current VM-init authority requires an exact Containerization ref: %s\n' \
-              "${CONTAINERIZATION_REF:-<unset>}" >&2
-            exit 1
-          fi
-          authority_root="${RUNNER_TEMP}/current-vminit-authority"
-          rm -rf -- "${authority_root}"
-          mkdir -p "${authority_root}"
-
-          gh api --paginate --slurp \
-            "repos/stephenlclarke/containerization/actions/workflows/containerization-build.yml/runs?head_sha=${CONTAINERIZATION_REF}&per_page=100" \
-            > "${authority_root}/run-pages.json"
-          jq '[.[].workflow_runs[] | {
-              databaseId: .id,
-              workflowName: .name,
-              headSha: .head_sha,
-              status,
-              conclusion,
-              event,
-              createdAt: .created_at,
-              url: .html_url
-            }]' "${authority_root}/run-pages.json" > "${authority_root}/runs.json"
-          python3 Tools/parity/historical_reconstruction_benchmark.py \
-            run-candidates \
-            --runs "${authority_root}/runs.json" \
-            --revision "${CONTAINERIZATION_REF}" \
-            > "${authority_root}/run-candidates.json"
-
-          run_id=""
-          while IFS= read -r candidate_id; do
-            candidate_run="${authority_root}/run-${candidate_id}.json"
-            candidate_artifacts="${authority_root}/artifacts-${candidate_id}.json"
-            candidate_provenance="${authority_root}/provenance-${candidate_id}.json"
-            jq --argjson id "${candidate_id}" \
-              '.[] | select(.runId == $id)' \
-              "${authority_root}/run-candidates.json" > "${candidate_run}"
-            gh api \
-              "repos/stephenlclarke/containerization/actions/runs/${candidate_id}/artifacts" \
-              > "${candidate_artifacts}"
-            if python3 Tools/parity/historical_reconstruction_benchmark.py \
-              validate-initfs \
-              --run "${candidate_run}" \
-              --artifacts "${candidate_artifacts}" \
-              > "${candidate_provenance}"; then
-              run_id="${candidate_id}"
-              cp "${candidate_provenance}" "${authority_root}/provenance.json"
-              break
-            fi
-          done < <(jq -r '.[].runId' "${authority_root}/run-candidates.json")
-          if [[ -z "${run_id}" ]]; then
-            printf 'no exact, retained initfs artifact exists for Containerization %s\n' \
-              "${CONTAINERIZATION_REF}" >&2
-            exit 1
-          fi
-
-          artifact_id="$(jq -r '.artifactId' "${authority_root}/provenance.json")"
-          artifact_digest="$(jq -r '.artifactDigest' "${authority_root}/provenance.json")"
-          gh api \
-            "repos/stephenlclarke/containerization/actions/artifacts/${artifact_id}/zip" \
-            > "${authority_root}/initfs.zip"
-          python3 Tools/parity/historical_reconstruction_benchmark.py \
-            extract-initfs \
-            --archive "${authority_root}/initfs.zip" \
-            --digest "${artifact_digest}" \
-            --output "${authority_root}/initfs"
+          [[ ${CONTAINERIZATION_REF} =~ ^[0-9a-f]{40}$ ]]
+          authority_root="$(mktemp -d "${RUNNER_TEMP}/current-vminit.XXXXXXXX")"
+          trap 'rm -rf -- "${authority_root}"' EXIT
+          release="https://github.com/stephenlclarke/containerization/releases/download/guest-runtime-${CONTAINERIZATION_REF}"
+          for name in guest-runtime.json vminit.oci.tar; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --retry 3 --output "${authority_root}/${name}" "${release}/${name}"
+          done
+          run_id="$(python3 Tools/release/verify_guest_release.py \
+            Tools/release/stack-refs.json "${CONTAINERIZATION_REF}" "${authority_root}")"
 
           asset="container-vminit-current-${PUBLISH_SHA:0:12}-arm64.oci.tar"
           local_asset="${RUNNER_TEMP}/${asset}"
-          python3 Tools/release/create-vminit-oci-archive.py \
-            --rootfs "${authority_root}/initfs/init.rootfs.tar.gz" \
-            --output "${local_asset}" \
-            --source-url "https://github.com/stephenlclarke/containerization" \
-            --reference vminit:container-compose \
-            --reference "ghcr.io/stephenlclarke/containerization/vminit:${CONTAINERIZATION_REF}"
+          image="$(jq -er .image "${authority_root}/guest-runtime.json")"
+          mv "${authority_root}/vminit.oci.tar" "${local_asset}"
           Tools/release/validate-oci-image-layout.py \
+            --expected-digest "${image##*@}" \
             "${local_asset}" \
             vminit:container-compose \
             "ghcr.io/stephenlclarke/containerization/vminit:${CONTAINERIZATION_REF}"
@@ -1962,7 +1860,7 @@ jobs:
           quality_snapshot_svg="${RUNNER_TEMP}/${QUALITY_SNAPSHOT_ASSET}"
           reused_retained_assets="false"
           if [[ "${PUBLISH_REF_TYPE}" == "tag" ]]; then
-            retained_root="${CONTAINER_FAMILY_RETAINED_ROOT:-${HOME}/Library/Application Support/ContainerFamily/retained}"
+            retained_root="${CONTAINER_FAMILY_RETAINED_ROOT:?hosted staging directory required}"
             set +e
             python3 ../release-tools/Tools/release/retain-local-release-assets.py materialize \
               --root "${retained_root}" --version "${COMPOSE_VERSION}" \
@@ -1985,6 +1883,10 @@ jobs:
           fi
           sha256="$(shasum -a 256 "${RUNNER_TEMP}/${ASSET}" | awk '{print $1}')"
           runtime_sha256="$(shasum -a 256 "${{ steps.runtime-package.outputs.local_asset }}" | awk '{print $1}')"
+          if [[ "$runtime_sha256" != "$(jq -er '.components.container.runtimeRelease.sha256' Tools/release/stack-refs.json)" ]]; then
+            printf 'Staged runtime is not the reviewed producer archive.\n' >&2
+            exit 1
+          fi
           printf '%s\n%s\n' \
             "${{ steps.runtime-package.outputs.local_asset }}" \
             "${{ steps.runtime-package.outputs.local_asset }}.sha256" > "${extra_assets}"
