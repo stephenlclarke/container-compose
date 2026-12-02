@@ -12,7 +12,11 @@ permissions:
 
 jobs:
   normalizer:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     env:
       GOTOOLCHAIN: local
@@ -44,20 +48,31 @@ jobs:
           awk -v module="$module" -v version="$selected" \
             '$1 == "dep" && $2 == module && $3 == version { found++ } END { exit found != 1 }' \
             "$RUNNER_TEMP/normalizer-modules"
+      - name: Run the compiled helper on Apple Silicon
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = ARM64
+          printf 'services:\n  app:\n    image: busybox:1.37\n' > "$RUNNER_TEMP/compose.yaml"
+          "$RUNNER_TEMP/compose-normalizer" --file "$RUNNER_TEMP/compose.yaml" --project-name release-check |
+            jq -e '.name == "release-check" and .services.app.image == "busybox:1.37"'
       - name: Record source notices for the Bazel inventory review
+        if: runner.os == 'Linux'
         run: |
           set -euo pipefail
           export CGO_ENABLED=0
-          format='{{with .Module}}{{if .Version}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}'
+          format='{{with .Module}}{{if .Version}}{{.Path}} {{.Version}}{{end}}{{end}}'
           {
+            go mod edit -json | jq -r '.Require[] | "\(.Path) \(.Version)"'
             GOOS=darwin GOARCH=arm64 go list -mod=readonly -deps -f "$format" .
             GOOS=linux GOARCH=arm64 go list -mod=readonly -deps -f "$format" ./cmd/volume-initializer
             GOOS=linux GOARCH=amd64 go list -mod=readonly -deps -f "$format" ./cmd/volume-initializer
           } | sort -u > "$RUNNER_TEMP/modules"
-          while read -r module version directory; do
+          while read -r module version; do
             [[ -n "$module" ]] || continue
+            directory=$(go mod download -json "$module@$version" | jq -er '.Dir')
             printf '%s %s\n' "$module" "$version"
             (cd "$directory" && find . -maxdepth 1 -type f \
-              \( -iname 'license*' -o -iname 'notice*' -o -iname 'copying*' \) \
+              \( -iname 'license*' -o -iname 'notice*' -o -iname 'copying*' -o -iname 'patents*' \) \
               -exec sha256sum '{}' \; | sort)
           done < "$RUNNER_TEMP/modules" | tee "$RUNNER_TEMP/normalizer-notices"
