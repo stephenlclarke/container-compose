@@ -1,0 +1,42 @@
+name: Verify released Container runtime
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &inputs
+      - '.github/workflows/container-runtime-admission.yml'
+      - 'Tools/release/fetch-container-runtime-release.sh'
+      - 'Tools/release/stack-refs.json'
+      - 'Package.resolved'
+  push:
+    branches: [main]
+    paths: *inputs
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  download:
+    if: github.repository == 'stephenlclarke/container-compose'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify the published archive against the Compose lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          refs=Tools/release/stack-refs.json
+          source=$(jq -er '.components.container.ref' "$refs")
+          jq -e --arg source "$source" '
+            [.pins[] | select(.identity == "container")] |
+            length == 1 and (.[0] | .location == "https://github.com/stephenlclarke/container.git" and
+                                    .state.revision == $source)
+          ' Package.resolved >/dev/null
+          archive="$RUNNER_TEMP/container-homebrew-main-release-arm64.tar.gz"
+          bash Tools/release/fetch-container-runtime-release.sh "$refs" "$archive"
+          shasum -a 256 "$archive"
