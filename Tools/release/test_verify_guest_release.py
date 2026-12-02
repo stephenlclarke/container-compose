@@ -21,7 +21,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from Tools.release.verify_guest_release import verify
+from Tools.release.verify_guest_release import preflight, verify
 
 
 class GuestReleaseTests(unittest.TestCase):
@@ -55,6 +55,36 @@ class GuestReleaseTests(unittest.TestCase):
 
     def test_returns_producer_run(self) -> None:
         self.assertEqual(verify(self.stack, self.ref, self.root), "123")
+
+    def test_preflight_requires_the_published_reviewed_pair(self) -> None:
+        assets = []
+        for name in ("guest-runtime.json", "vminit.oci.tar"):
+            data = (self.root / name).read_bytes()
+            assets.append({"name": name, "state": "uploaded", "size": len(data),
+                           "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+        for name in ("initfs.ext4", "init.rootfs.tar.gz", "SHA256SUMS"):
+            assets.append({"name": name, "state": "uploaded", "size": 1, "digest": "sha256:" + "c" * 64})
+        release = {"tag_name": f"guest-runtime-{self.ref}", "draft": False, "prerelease": True,
+                   "published_at": "2026-12-01T00:00:00Z", "assets": assets}
+        metadata = self.root / "release.json"
+        metadata.write_text(json.dumps(release))
+        self.archive.unlink()
+        self.assertEqual(preflight(self.stack, self.ref, self.root, metadata), "123")
+        for change in (
+            {"draft": True}, {"published_at": None}, {"prerelease": False}, {"tag_name": "latest"},
+            {"assets": assets[:1]}, {"assets": assets[:2]}, {"assets": assets + [assets[0]]},
+            {"assets": [assets[0], {**assets[1], "digest": "sha256:" + "0" * 64}, *assets[2:]]},
+            {"assets": [{**assets[0], "size": 0}, *assets[1:]]},
+            {"assets": [{**assets[0], "state": "new"}, *assets[1:]]},
+        ):
+            with self.subTest(change=change):
+                metadata.write_text(json.dumps({**release, **change}))
+                with self.assertRaises(ValueError):
+                    preflight(self.stack, self.ref, self.root, metadata)
+        metadata.write_text(json.dumps(release))
+        (self.root / "guest-runtime.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "reviewed SHA-256"):
+            preflight(self.stack, self.ref, self.root, metadata)
 
     def test_rejects_changed_bytes(self) -> None:
         for name in ("guest-runtime.json", "vminit.oci.tar"):

@@ -756,6 +756,8 @@ does not silently select an older release.
 
 For a Current VM-init package, pin the Containerization fork commit in `Tools/release/stack-refs.json`. In that component's `guestRuntime` object, record `manifestSHA256` for `guest-runtime.json` and `archiveSHA256` for `vminit.oci.tar` from its verified `guest-runtime-<full-commit>` GitHub Release. Packaging verifies both files, the producer identity, and that both image names resolve to the published registry digest. It stages the original archive unchanged. A missing release or pin stops packaging; it does not repack a filesystem, use an expiring Actions artifact or build from source.
 
+Before a build, preflight checks the published filesystem, manifest, image and checksum entries. It verifies the small manifest against its pin, confirms that the guest and macOS jobs passed on that commit, and compares the public registry tag with the manifest digest. The full OCI download and byte check happen during staging.
+
 Build the release archive consumed by Homebrew and the install guide:
 
 ```sh

@@ -2461,8 +2461,14 @@ github_cli() {{
         self.assertIn("ref: ${{ github.sha }}", fail_fast)
         self.assertIn("name: Require Current stack pins to match fork mains", fail_fast)
         self.assertIn("name: Require exact Current VM-init authority", fail_fast)
-        self.assertIn("run-candidates", fail_fast)
-        self.assertIn("validate-initfs", fail_fast)
+        guest = fail_fast.split("name: Require exact Current VM-init authority", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("GH_TOKEN: ${{ github.token }}", guest)
+        self.assertNotIn("HOMEBREW_TAP_TOKEN", guest)
+        self.assertNotIn("/artifacts", guest)
+        self.assertIn("verify_guest_release.py", guest)
+        self.assertIn("--preflight-release", guest)
+        self.assertIn(".head_sha == $ref", guest)
+        self.assertIn('grep -Fx "$expected_digest"', guest)
         self.assertIn("public_authority=false", fail_fast)
         self.assertIn("anonymous_token", fail_fast)
         self.assertIn(
@@ -2475,10 +2481,6 @@ github_cli() {{
             fail_fast,
         )
         self.assertNotIn("--user", fail_fast)
-        self.assertIn(
-            "no exact, retained initfs artifact exists for Containerization",
-            fail_fast,
-        )
         self.assertIn(
             "for component in container-builder-shim containerization container",
             fail_fast,

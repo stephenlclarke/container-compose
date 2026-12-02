@@ -662,7 +662,7 @@ jobs:
       - name: Require exact Current VM-init authority
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
         env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         working-directory: container-compose
         shell: bash
         run: |
@@ -679,48 +679,25 @@ jobs:
 
           authority_root="${RUNNER_TEMP}/current-vminit-preflight"
           mkdir -p "${authority_root}"
-          gh api --paginate --slurp \
-            "repos/stephenlclarke/containerization/actions/workflows/containerization-build.yml/runs?head_sha=${containerization_ref}&per_page=100" \
-            > "${authority_root}/run-pages.json"
-          jq '[.[].workflow_runs[] | {
-            databaseId: .id,
-            workflowName: .name,
-            headSha: .head_sha,
-            status,
-            conclusion,
-            event,
-            createdAt: .created_at,
-            url: .html_url
-          }]' "${authority_root}/run-pages.json" > "${authority_root}/runs.json"
-          python3 Tools/parity/historical_reconstruction_benchmark.py \
-            run-candidates \
-            --runs "${authority_root}/runs.json" \
-            --revision "${containerization_ref}" \
-            > "${authority_root}/run-candidates.json"
-
-          authority_found=false
-          while IFS= read -r run_id; do
-            candidate_run="${authority_root}/run-${run_id}.json"
-            candidate_artifacts="${authority_root}/artifacts-${run_id}.json"
-            jq --argjson id "${run_id}" \
-              '.[] | select(.runId == $id)' \
-              "${authority_root}/run-candidates.json" > "${candidate_run}"
-            gh api \
-              "repos/stephenlclarke/containerization/actions/runs/${run_id}/artifacts" \
-              > "${candidate_artifacts}"
-            if python3 Tools/parity/historical_reconstruction_benchmark.py \
-              validate-initfs \
-              --run "${candidate_run}" \
-              --artifacts "${candidate_artifacts}" >/dev/null; then
-              authority_found=true
-              break
-            fi
-          done < <(jq -r '.[].runId' "${authority_root}/run-candidates.json")
-          if [[ "${authority_found}" != "true" ]]; then
-            printf 'no exact, retained initfs artifact exists for Containerization %s\n' \
-              "${containerization_ref}" >&2
-            exit 1
-          fi
+          repo=stephenlclarke/containerization
+          tag="guest-runtime-${containerization_ref}"
+          gh api "repos/$repo/git/ref/tags/$tag" | jq -e --arg ref "$containerization_ref" \
+            '.object.type == "commit" and .object.sha == $ref' >/dev/null
+          gh api "repos/$repo/releases/tags/$tag" > "$authority_root/release.json"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+            "https://github.com/$repo/releases/download/$tag/guest-runtime.json" \
+            -o "$authority_root/guest-runtime.json"
+          run_id="$(python3 Tools/release/verify_guest_release.py Tools/release/stack-refs.json \
+            "$containerization_ref" "$authority_root" --preflight-release "$authority_root/release.json")"
+          gh api "repos/$repo/actions/runs/$run_id" | jq -e --arg ref "$containerization_ref" --arg repo "$repo" '
+            .head_sha == $ref and .head_repository.full_name == $repo and .head_branch == "main" and
+            .event == "push" and .path == ".github/workflows/containerization-build.yml" and
+            .status == "completed" and .conclusion == "success"' >/dev/null
+          gh run view "$run_id" --repo "$repo" --json jobs | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] |
+            index("containerization / Build guest initfs") != null and
+            index("containerization / Build and Test repo") != null' >/dev/null
+          expected_digest="$(jq -er '.image | split("@")[1]' "$authority_root/guest-runtime.json")"
 
           public_authority=false
           for attempt in {1..12}; do
@@ -731,10 +708,12 @@ jobs:
                   | jq -er '.token'
               )" \
               && curl --fail --silent --show-error --head \
-                --output /dev/null \
+                --output "$authority_root/registry-headers" \
                 --header "Authorization: Bearer ${anonymous_token}" \
                 --header 'Accept: application/vnd.oci.image.index.v1+json' \
-                "https://ghcr.io/v2/stephenlclarke/containerization/vminit/manifests/${containerization_ref}"; then
+                "https://ghcr.io/v2/stephenlclarke/containerization/vminit/manifests/${containerization_ref}" \
+              && awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, "", $2); print $2 }' \
+                "$authority_root/registry-headers" | grep -Fx "$expected_digest" >/dev/null; then
               public_authority=true
               break
             fi
