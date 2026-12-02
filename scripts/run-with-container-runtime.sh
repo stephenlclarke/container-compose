@@ -17,6 +17,12 @@
 
 set -euo pipefail
 
+if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ||
+    -f "$HOME/.config/container-stack/pause-host-tests" ]]; then
+    printf 'SKIP: runtime service tests require a GitHub-hosted runner without a local pause\n' >&2
+    exit 77
+fi
+
 if [[ $# -lt 2 ]]; then
     printf 'usage: %s CONTAINER_BINARY COMMAND [ARGUMENT ...]\n' "$(basename "$0")" >&2
     exit 2
