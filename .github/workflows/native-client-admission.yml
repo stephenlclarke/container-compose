@@ -1,0 +1,38 @@
+name: Native client admission contracts
+
+on:
+  pull_request:
+    branches: [main, build/bazel-workflow]
+    paths:
+      - '.github/workflows/native-client-admission.yml'
+      - 'Tools/bazel/**'
+      - 'Tools/release/write-build-info.py'
+      - 'Tools/release/runtime-capabilities.json'
+      - 'Package.resolved'
+      - 'Makefile'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-client-contracts-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    if: github.repository == 'stephenlclarke/container-compose'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check archive admission, configured graph and build metadata
+        env:
+          PYTHONPATH: Tools/bazel
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -m unittest -v \
+            Tools.bazel.artifacts.test_native_consumer \
+            Tools.bazel.artifacts.test_native_graph \
+            Tools.bazel.test_native_build_info
