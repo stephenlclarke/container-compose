@@ -26,13 +26,13 @@ struct ComposeUpAttachedOutputRendererTests {
         let emitted = OutputDataRecorder()
         let renderer = makeRenderer { emitted.append($0) }
         let payload = Data(repeating: 0x61, count: 1_100_003)
-        let chunkSizes = [257, 8_191, 33, 16_384, 1_003]
+        let chunkSizes = [257, 8191, 33, 16_384, 1003]
         var offset = 0
         var chunkIndex = 0
 
         while offset < payload.count {
             let end = min(offset + chunkSizes[chunkIndex % chunkSizes.count], payload.count)
-            var chunk = Data(payload[offset..<end])
+            var chunk = Data(payload[offset ..< end])
             if end == payload.count {
                 chunk.append(UInt8(ascii: "\n"))
             }
@@ -53,7 +53,7 @@ struct ComposeUpAttachedOutputRendererTests {
         let renderer = makeRenderer { emitted.append($0) }
         var payload = Data()
         var expected = Data()
-        for _ in 0..<2_000 {
+        for _ in 0 ..< 2000 {
             payload.append(contentsOf: "row\n".utf8)
             expected.append(contentsOf: "api-1 | row\n".utf8)
         }

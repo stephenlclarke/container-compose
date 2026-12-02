@@ -331,7 +331,9 @@ final class ComposeUpAttachedOutputRenderer: @unchecked Sendable {
         pending[record.stream] = state
         let shouldDrain = enqueueEmissionLocked(output)
         lock.unlock()
-        if shouldDrain { drainEmissions() }
+        if shouldDrain {
+            drainEmissions()
+        }
     }
 
     func flush() {
@@ -344,7 +346,9 @@ final class ComposeUpAttachedOutputRenderer: @unchecked Sendable {
         }
         let shouldDrain = enqueueEmissionLocked(output)
         lock.unlock()
-        if shouldDrain { drainEmissions() }
+        if shouldDrain {
+            drainEmissions()
+        }
     }
 
     private func frameCompleteLines(
@@ -363,7 +367,7 @@ final class ComposeUpAttachedOutputRenderer: @unchecked Sendable {
                         lineEnd -= 1
                     }
                     appendRenderedPrefix(to: &output, timestamp: timestamp)
-                    output.append(contentsOf: bytes[lineStart..<lineEnd])
+                    output.append(contentsOf: bytes[lineStart ..< lineEnd])
                     output.append(UInt8(ascii: "\n"))
                     consumedPrefix = offset + 1
                     lineStart = consumedPrefix
@@ -372,7 +376,7 @@ final class ComposeUpAttachedOutputRenderer: @unchecked Sendable {
             }
         }
         if consumedPrefix > 0 {
-            state.buffer.removeSubrange(state.buffer.startIndex..<(state.buffer.startIndex + consumedPrefix))
+            state.buffer.removeSubrange(state.buffer.startIndex ..< (state.buffer.startIndex + consumedPrefix))
         }
         // Bytes through the end were inspected. Keep the cursor at the end of
         // the remaining unterminated tail so the next append scans only new data.
