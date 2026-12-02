@@ -109,6 +109,50 @@ class QAssetTests(unittest.TestCase):
         bundle['assets']['guest']['source'] = guest
         bundle['guest']['source'] = guest
 
+    def test_transfer_reopens_only_the_pinned_bytes_at_the_new_location(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            locks = root / 'locks'
+            locks.mkdir()
+            original, moved = root / 'source', root / 'receiver'
+            payloads = {name: name.encode() for name in q_assets.NAMES}
+            payloads['provenance'] = b'{"fixture": true}'
+            for role, data in payloads.items():
+                repo, commit = q_assets.SOURCES[role]
+                (locks / (role + '.lock.json')).write_text(json.dumps({
+                    'schema': 1, 'repository': repo, 'targetCommit': commit, 'tag': 'fixture',
+                    'asset': q_assets.NAMES[role], 'sha256': hashlib.sha256(data).hexdigest()}))
+
+            def fixture_download(lock_path, dest):
+                lock = q_assets.read_lock(lock_path)
+                dest.mkdir()
+                path = dest / lock['asset']
+                path.write_bytes(payloads[dest.name])
+                (dest / 'fetch-receipt.json').write_text(json.dumps({
+                    **lock, 'asset': str(path), 'lockSHA256': q_assets.digest(lock_path)}))
+
+            # The schema tests below cover real sidecar validation. Here the
+            # transport, lock files, receipts, moves and hash checks are real.
+            with patch.object(q_assets, 'LOCKS', locks), patch.object(q_assets, 'validate') as validate:
+                issued = q_assets.fetch_assets(original, {}, locks_dir=locks, invoke=fixture_download)
+                original.rename(moved)
+                with self.assertRaisesRegex(RuntimeError, 'changed during recovery'):
+                    q_assets.revalidate(moved, {})
+                self.assertEqual(q_assets.revalidate(moved, {}, transferred=True), issued)
+                self.assertEqual(validate.call_args.args[0], {'fixture': True})
+                runtime = moved / 'runtime' / q_assets.NAMES['runtime']
+                runtime.write_bytes(b'substituted')
+                with self.assertRaisesRegex(RuntimeError, 'changed during recovery'):
+                    q_assets.revalidate(moved, {}, transferred=True)
+                runtime.write_bytes(payloads['runtime'])
+                # Even a receipt pointing to identical bytes outside the hand-off is not admissible.
+                receipt = runtime.parent / 'fetch-receipt.json'
+                outside = root / 'outside-receipt'
+                receipt.rename(outside)
+                receipt.symlink_to(outside)
+                with self.assertRaisesRegex(RuntimeError, 'aliased Q asset fetch receipt'):
+                    q_assets.revalidate(moved, {}, transferred=True)
+
     def test_missing_or_mixed_release_locks_fail_before_fetch(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

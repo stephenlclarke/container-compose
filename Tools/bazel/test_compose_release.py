@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -31,7 +32,8 @@ import compose_release as release
 import benchmark_evidence as benchmark
 
 
-SOURCE = 'a' * 40
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
 Q = 'b' * 40
 
 
@@ -81,11 +83,15 @@ class ComposeReleaseTests(unittest.TestCase):
         self.put('hosted-quality/quality.json', {'passed': True, 'source': SOURCE})
         q_assets = {'qualified_container_source': Q, 'assets': {}, 'releases': {}}
         for name in ('runtime', 'guest', 'builder', 'provenance'):
-            asset = self.evidence / 'q-assets' / (name + '.bin')
-            asset.parent.mkdir(exist_ok=True)
+            asset = self.evidence / 'q-assets' / name / (name + '.bin')
+            asset.parent.mkdir(parents=True, exist_ok=True)
             asset.write_bytes(name.encode())
             q_assets['assets'][name] = {'path': str(asset), 'sha256': release.digest(asset)}
-            q_assets['releases'][name] = {'repository': 'owner/repo', 'tag': name}
+            q_assets['releases'][name] = {'repository': 'owner/repo', 'tag': name, 'target_commit': Q}
+            lock = self.locks / 'q-assets' / (name + '.lock.json')
+            lock.parent.mkdir(exist_ok=True)
+            release.write(lock, {'schema': 1, 'repository': 'owner/repo', 'tag': name,
+                                 'targetCommit': Q, 'asset': asset.name, 'sha256': release.digest(asset)})
         self.put('q-assets/q-assets.json', q_assets)
         chain = {'source': SOURCE, 'profile': 'enhanced',
                  'selected_config': 'prebuilt-container-sdk',
@@ -110,15 +116,16 @@ class ComposeReleaseTests(unittest.TestCase):
         self.put('signed-candidate.json', signed)
         rows = [{'status': 0} for _ in range(67)]
         full = {'passed': True, 'runtime_tests': 27, 'parity_cases': 66, 'rows': rows}
-        for index, row in enumerate(rows):
-            name = 'runtime-suite' if index == 0 else f'docker-compose-case-{index}-parity'
+        cases = [('runtime-suite', release.digest(ROOT / 'Tests/ComposeRuntimeTests/ComposeRuntimeSmokeTests.swift'))]
+        cases.extend((item['target'], item['script_sha256']) for item in release.full_suite.inventory(ROOT))
+        for row, (name, source_hash) in zip(rows, cases, strict=True):
             row.update(fixture=name, seconds=1.0)
             log = self.evidence / 'full-suite' / (name + '.log')
             log.parent.mkdir(exist_ok=True)
             log.write_text('assertions passed\n')
             self.put('full-suite/' + name + '.json', {
-                'name': name, 'status': 0, 'source_sha256': 'c' * 64,
-                'log': str(log), 'log_sha256': release.digest(log)})
+                'name': name, 'status': 0, 'source_sha256': source_hash,
+                'log': str(log.relative_to(self.evidence)), 'log_sha256': release.digest(log)})
         self.put('full-suite/acceptance.json', full)
         self.put('full-suite-cleared.json', {'verified_under_exclusive_lease': True})
         measurement = {'passed': True, 'lanes': {
@@ -161,14 +168,14 @@ class ComposeReleaseTests(unittest.TestCase):
                    'dockerEngine': {'version': '29.2.1', 'apiVersion': '1.53',
                                     'os': 'linux', 'arch': 'arm64', 'kernelVersion': '6.12.0'}}
         warmups = [{**row, 'trial': 0} for row in reference_samples[::7]]
-        baseline = self.put('baseline-asset.json', benchmark.reference_document(
+        baseline = self.put('benchmark-baseline/baseline-asset.json', benchmark.reference_document(
             workload, environment, binary, reference_samples, warmups, capture))
         release.write(release.BENCHMARK_LOCK, {
             'schema': 1, 'repository': 'owner/repo', 'tag': 'benchmark-reference',
             'targetCommit': SOURCE, 'asset': 'baseline-asset.json',
             'sha256': release.digest(baseline)})
         self.put('benchmark-reference.json', {
-            'asset': str(baseline), 'lock_sha256': release.digest(release.BENCHMARK_LOCK),
+            'asset': str(baseline.relative_to(self.evidence)), 'lock_sha256': release.digest(release.BENCHMARK_LOCK),
             'asset_sha256': release.digest(baseline), 'release_id': 41, 'asset_id': 42})
         self.put('portable-benchmark.json', {
             'schema': 1, 'source': SOURCE, 'signedArchiveSHA256': release.digest(archive),
@@ -190,7 +197,7 @@ class ComposeReleaseTests(unittest.TestCase):
             'measurements': live['benchmarks']})
         self.put('cleanup-phases.json', {'completed': list(release.PHASES)})
         self.put('notarization.json', {'passed': True, 'source': SOURCE,
-                  'archive': str(archive), 'archive_sha256': release.digest(archive),
+                  'archive': archive.name, 'archive_sha256': release.digest(archive),
                   'signed_payload': signed['payload'],
                   'notary': {'status': 'Accepted', 'id': 'fixture-notary-id'}})
         stages = [{'name': name, 'status': 0} for name in (
@@ -209,6 +216,27 @@ class ComposeReleaseTests(unittest.TestCase):
                  'portable_benchmark_sha256': release.digest(self.evidence / 'portable-benchmark.json'),
                  'live_sha256': release.digest(self.evidence / 'live.json'),
                  'notarization_sha256': release.digest(self.evidence / 'notarization.json')})
+
+    def test_replacing_lower_bytes_and_receipts_cannot_override_checkout_pin(self) -> None:
+        receipt = self.receipts['q-assets/q-assets.json']
+        guest = receipt['assets']['guest']
+        asset = Path(guest['path'])
+        asset.write_bytes(b'different guest')
+        guest['sha256'] = release.digest(asset)
+        changed = self.put('q-assets/q-assets.json', receipt)
+        acceptance = self.receipts['acceptance.json']
+        acceptance['released_q_assets_sha256'] = release.digest(changed)
+        self.put('acceptance.json', acceptance)
+        with self.assertRaisesRegex(RuntimeError, 'release pin: guest'):
+            release.admit(self.evidence)
+
+    def test_lower_file_cannot_be_supplied_by_an_external_directory(self) -> None:
+        directory = self.evidence / 'q-assets/builder'
+        external = self.base / 'external-builder'
+        directory.rename(external)
+        directory.symlink_to(external, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, 'release pin: builder'):
+            release.admit(self.evidence)
 
     def test_development_receipts_cannot_be_admitted_as_release(self) -> None:
         for target in ('compose-development-bridge', 'compose-development-parity'):
@@ -232,6 +260,78 @@ class ComposeReleaseTests(unittest.TestCase):
         provenance = release.read(output / release.PROVENANCE_NAME)
         manifest = release.inspect_evidence(output / release.EVIDENCE_NAME, provenance)
         self.assertEqual(set(manifest['files']), {'benchmark.json', 'parity-summary.json'})
+
+    def test_transferred_evidence_stages_the_identical_release(self) -> None:
+        before = release.prepare(self.evidence, self.base / 'before')
+        transferred = self.evidence.rename(self.base / 'received')
+        after = release.prepare(transferred, self.base / 'after')
+        for key in ('archiveSHA256', 'provenanceSHA256', 'evidenceSHA256'):
+            self.assertEqual(after[key], before[key], key)
+
+    def test_resealed_companion_cannot_replace_the_accepted_parity_log(self) -> None:
+        output = self.base / 'staged'
+        release.prepare(self.evidence, output)
+        archive = output / release.EVIDENCE_NAME
+        admitted = release.admit(self.evidence)
+        original = release.read(output / release.PROVENANCE_NAME)['evidenceCompanion']
+        self.assertEqual(release.verified_evidence_companion(self.evidence, archive, admitted), original)
+        members = release.evidence_members(self.evidence, admitted)
+        case = members['parity-summary.json']['cases'][0]
+        case['assertionOutputSHA256'] = '0' * 64
+        release.seal_evidence(archive, members, admitted)
+        release.inspect_evidence(archive, admitted)  # Internally consistent, but not the observed case.
+        with self.assertRaisesRegex(RuntimeError, 'differs from accepted benchmark or parity'):
+            release.verified_evidence_companion(self.evidence, archive, admitted)
+
+    def test_benchmark_producer_retains_the_locked_bytes_without_its_cache(self) -> None:
+        import qualify_local as producer
+        cache = self.evidence / 'benchmark-baseline/baseline-asset.json'
+        reference = release.read(cache)
+        image = reference['workload']['image']
+        receipt = {'asset': str(cache), 'releaseId': 41, 'assetId': 42, 'offlineCacheReuse': False}
+        bundle = self.base / 'producer'
+        bundle.mkdir()
+        with patch.object(producer, 'BENCHMARK_LOCK', release.BENCHMARK_LOCK), \
+             patch.object(producer, 'cached_fetch', return_value=receipt), \
+             patch.object(producer, 'benchmark_environment', return_value=reference['environment']):
+            result = producer.admit_benchmark_reference(bundle, image)
+            self.assertEqual(result['receipt']['asset'], 'benchmark-baseline/baseline-asset.json')
+            cache.unlink()
+            received = bundle.rename(self.base / 'received')
+            self.assertEqual(producer.revalidate_benchmark_reference(received, image), reference)
+
+    def test_duplicate_success_cannot_replace_a_required_case(self) -> None:
+        full = self.receipts['full-suite/acceptance.json']
+        full['rows'][-1] = full['rows'][0].copy()
+        self.put('full-suite/acceptance.json', full)
+        live = self.receipts['live.json']
+        live['original_full_suite'] = full
+        self.put('live.json', live)
+        acceptance = self.receipts['acceptance.json']
+        acceptance['live_sha256'] = release.digest(self.evidence / 'live.json')
+        self.put('acceptance.json', acceptance)
+        with self.assertRaisesRegex(RuntimeError, 'case inventory'):
+            release.admit(self.evidence)
+
+    def test_changed_case_source_is_not_admitted(self) -> None:
+        name = 'full-suite/runtime-suite.json'
+        self.put(name, {**self.receipts[name], 'source_sha256': 'c' * 64})
+        with self.assertRaisesRegex(RuntimeError, 'source differs.*runtime-suite'):
+            release.admit(self.evidence)
+
+    def test_case_log_cannot_resolve_outside_transferred_evidence(self) -> None:
+        name = 'runtime-suite'
+        case = self.receipts[f'full-suite/{name}.json']
+        outside = self.base / 'external'
+        outside.mkdir()
+        log = self.evidence / case['log']
+        shutil.copyfile(log, outside / log.name)
+        (self.evidence / 'linked').symlink_to(outside, target_is_directory=True)
+        for recorded in (str(outside / log.name), '../external/' + log.name, 'linked/' + log.name):
+            with self.subTest(recorded=recorded):
+                self.put(f'full-suite/{name}.json', {**case, 'log': recorded})
+                with self.assertRaisesRegex(RuntimeError, 'evidence file'):
+                    release.prepare(self.evidence, self.base / 'rejected')
 
     def test_tampered_notary_and_notice_fail_closed(self) -> None:
         notary = self.evidence / 'notarization.json'
@@ -285,7 +385,10 @@ class ComposeReleaseTests(unittest.TestCase):
             return {'asset': str(asset), 'sha256': release.digest(asset),
                     'releaseId': 42, 'assetId': published['assets'][name]['assetId']}
         commands = []
+        real_run = subprocess.run
         def run(command: list[str], **kwargs: object) -> object:
+            if command[0] == 'git':
+                return real_run(command, **kwargs)
             commands.append(command)
             if command[0] == '/usr/bin/ditto':
                 self.assertEqual(command[1:3], ['-x', '-k'])
@@ -354,7 +457,7 @@ class ComposeReleaseTests(unittest.TestCase):
 
     def test_reference_asset_or_accepted_portable_receipt_cannot_change(self) -> None:
         reference = release.read(self.evidence / 'benchmark-reference.json')
-        asset = Path(reference['asset'])
+        asset = self.evidence / reference['asset']
         asset.write_text(asset.read_text() + ' ')
         with self.assertRaisesRegex(RuntimeError, 'reference changed'):
             release.prepare(self.evidence, self.base / 'changed-reference')

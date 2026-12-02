@@ -40,6 +40,8 @@ The `build/bazel-workflow` integration patch for PR 708 prepares native create/r
 
 ## Current candidate
 
+The enhanced Bazel release can now finalize already qualified artifacts without another stack rebuild. Its source commit, release-tooling commit, published runtime dependency and reused benchmark reference remain distinct. See the [stable release procedure](docs/guides/BAZEL-STABLE-RELEASE.md) for admission, publication, real Homebrew installation and restoration requirements. Adding the procedure does not assert that a stable release has completed.
+
 The `c52ac624` qualification passes all 66 original parity cases, then stops at the first fresh candidate benchmark setup because Compose selects an older host `container` binary. Guarded recovery restores the private runtime, Colima and original services. Candidate and recovery commands now select the exact qualified private binary; a fresh full qualification remains required before release.
 
 At `f0c0479a`, the corrected selection passes all 66 cases again, but the first benchmark warmup exposes an older 128 MiB fixture below the Container runtime's 200 MiB minimum. The benchmark workload now requests 256 MiB per service; the matching Docker Compose 5.5.1 reference is now published from a separately reviewed 28-sample capture with complete restoration. The published 128 MiB reference remains intact as historical evidence; fresh full qualification is still required.
@@ -52,8 +54,10 @@ The [latest stable release](https://github.com/stephenlclarke/container-compose/
 is the default macOS arm64 lane. The [Current release feed](https://github.com/stephenlclarke/container-compose/releases)
 contains immutable `current-<full-sha>` prereleases; the two Current Homebrew
 formulae atomically select the newest validated matched Container stack. A
-Current build becomes a semantic release only after the hosted Stable Release
-Gate, including the supported Docker Compose parity suite, succeeds.
+The legacy Current build becomes a semantic release after the hosted Stable Release
+Gate, including the supported Docker Compose parity suite, succeeds. The enhanced
+Bazel path uses the separately documented exact-source local qualification and
+downloaded installation/restoration authority.
 
 The 15 September 2026 source-bearing [Current build at
 `7a76b0b889c1`](https://github.com/stephenlclarke/container-compose/commit/7a76b0b889c18786090d71638dc3342631491b92)
@@ -350,4 +354,9 @@ The opt-in [stock Engine test-support gate](docs/guides/BAZEL.md#stock-engine-te
 This project uses the Apache License, Version 2.0, matching the license used by
 [`apple/container`](https://github.com/apple/container).
 
+The native client revisions below describe the October qualification work.
+They do not qualify a new Compose release or replace its reviewed fork pins.
+
 Compose also has an [explicit native client admission path](docs/PR-native-client-consumer-admission.md) for the existing enhanced backend. It authenticates the original Container-native five-layer graph and portable proofs, generates a coherent Bazel pin vector and retains separate Compose configuration checks. Default profile pins remain unchanged. The client and four lower layers have authenticated published release locks. The current native verifier is pinned to Container `557f05fdbab11f23bb27158ea3b54d55a2c4de92` and its published client consumes Containerization `f98a11cb494529e2ed4f889deadef10515ee1740`; fresh Compose qualification against this vector is pending. Explicit native admission uses Homebrew Python 3.10 or newer to replay the published proof; ordinary stock/enhanced launches retain the system interpreter. The prior native vector passed optimized Compose import-graph, executable and focused CLI gates; those results remain historical. Complete component and matched runtime verification against the current vector remain pending. The consumer alignment fixture uses the public SDK API; simulated byte-order branches remain qualified in the SDK layer. Native candidate packaging binds build-info, notices and dependency provenance to the authenticated selected vector and records the admission hash. Required nested Swift notices are explicit package inputs through a separate metadata-only export repository, leaving imported binary BUILD files unchanged even when they expose only root licenses; the admitted native vector selects separately reviewed current vendor provenance, while default profile records remain unchanged. For an already compiled raw native product, `Tools/bazel/native_build_info.py --source /ABS/CLEAN_COMPOSE --acceptance /ABS/acceptance.json --acceptance-sha256 SHA256 --product /ABS/compose-product --output /ABS/FRESH/build-info.json` replays admission against the pinned compiled acceptance and writes build-info plus a separate proof. Set `CONTAINER_COMPOSE_BUILD_INFO` to that generated file for raw-product parity; source-tree fallback metadata retains the default pins and cannot describe a separately admitted native graph. This helper does not rebuild or qualify runtime behavior.
+
+Release checkpoint keys include the existing service-memory and fixture-retention parity inputs; see the [PR 708 check fix](docs/PR-pr708-parity-fingerprint.md).
