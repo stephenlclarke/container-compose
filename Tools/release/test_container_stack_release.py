@@ -75,6 +75,33 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.script = SCRIPT.read_text(encoding="utf-8")
 
+    def test_package_refuses_non_hosted_or_non_arm64_runners_before_checkout(self) -> None:
+        workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
+        setup = workflow.split("\n  package:\n", 1)[1].split("- name: Checkout container-compose", 1)[0]
+        self.assertIn("runs-on: macos-26\n", setup)
+        self.assertIn("PACKAGING_ENVIRONMENT: ${{ runner.environment }}", setup)
+        script = textwrap.dedent(setup.split("run: |\n", 1)[1]).strip()
+        for platform, system, arch, accepted in (
+            ("self-hosted", "macOS", "ARM64", False),
+            ("github-hosted", "Linux", "ARM64", False),
+            ("github-hosted", "macOS", "X64", False),
+            ("github-hosted", "macOS", "ARM64", True),
+        ):
+            with self.subTest(platform=platform, system=system, arch=arch), tempfile.TemporaryDirectory() as root:
+                exports = Path(root) / "exports"
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                        env={**os.environ, "PACKAGING_ENVIRONMENT": platform,
+                                             "RUNNER_OS": system, "RUNNER_ARCH": arch,
+                                             "RUNNER_TEMP": root, "GITHUB_ENV": str(exports)})
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                if accepted:
+                    key, value = exports.read_text().strip().split("=", 1)
+                    self.assertEqual(key, "CONTAINER_FAMILY_RETAINED_ROOT")
+                    self.assertEqual(Path(value).parent, Path(root))
+                    self.assertTrue(Path(value).is_dir())
+                else:
+                    self.assertEqual(list(Path(root).iterdir()), [])
+
     def test_existing_stable_tags_resume_without_changing_identity(self) -> None:
         release = self.script[self.script.index("release_current_stack() {") :]
         ordinary = release[release.index('if stable_tag_exists "${version}"') :]

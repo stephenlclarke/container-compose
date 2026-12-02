@@ -917,29 +917,21 @@ jobs:
        needs.codeql-release.result == 'success')
     # Signing and packaging target the native macOS/ARM64 runtime. Live demo
     # recording is deliberately handled by its own recoverable workflow.
-    runs-on: [self-hosted, macOS, ARM64, container-compose-release, container-compose-current]
+    runs-on: macos-26
     timeout-minutes: 120
     steps:
-      - name: Enforce local storage lifetime boundaries
+      - name: Require hosted Apple Silicon for packaging
+        env:
+          PACKAGING_ENVIRONMENT: ${{ runner.environment }}
         shell: bash
         run: |
           set -euo pipefail
-          for transient in "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}"; do
-            resolved="$(cd "${transient}" && pwd -P)"
-            [[ "${resolved}" == /Volumes/SSD/* ]] || {
-              printf 'self-hosted transient path is not on /Volumes/SSD: %s\n' \
-                "${resolved}" >&2
-              exit 1
-            }
-          done
-          retained="${CONTAINER_FAMILY_RETAINED_ROOT:-${HOME}/Library/Application Support/ContainerFamily/retained}"
-          case "${retained}" in
-            /Volumes/SSD|/Volumes/SSD/*)
-              printf 'retained release state must be on the internal disk: %s\n' \
-                "${retained}" >&2
-              exit 1
-              ;;
-          esac
+          if [[ "${PACKAGING_ENVIRONMENT}" != github-hosted || "${RUNNER_OS}" != macOS || "${RUNNER_ARCH}" != ARM64 ]]; then
+            printf 'Packaging requires a GitHub-hosted Apple Silicon Mac.\n' >&2
+            exit 1
+          fi
+          staging="$(mktemp -d "${RUNNER_TEMP}/compose-release.XXXXXXXX")"
+          printf 'CONTAINER_FAMILY_RETAINED_ROOT=%s\n' "${staging}" >> "${GITHUB_ENV}"
 
       - name: Checkout container-compose
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1312,7 +1304,7 @@ jobs:
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         run: |
           set -euo pipefail
-          retained_root="${CONTAINER_FAMILY_RETAINED_ROOT:-${HOME}/Library/Application Support/ContainerFamily/retained}"
+          retained_root="${CONTAINER_FAMILY_RETAINED_ROOT:?hosted staging directory required}"
           retained_archive="$(
             python3 release-tools/Tools/release/retain-local-release-assets.py path \
               --root "${retained_root}" --version "${PUBLISH_REF_NAME}" \
@@ -1868,7 +1860,7 @@ jobs:
           quality_snapshot_svg="${RUNNER_TEMP}/${QUALITY_SNAPSHOT_ASSET}"
           reused_retained_assets="false"
           if [[ "${PUBLISH_REF_TYPE}" == "tag" ]]; then
-            retained_root="${CONTAINER_FAMILY_RETAINED_ROOT:-${HOME}/Library/Application Support/ContainerFamily/retained}"
+            retained_root="${CONTAINER_FAMILY_RETAINED_ROOT:?hosted staging directory required}"
             set +e
             python3 ../release-tools/Tools/release/retain-local-release-assets.py materialize \
               --root "${retained_root}" --version "${COMPOSE_VERSION}" \
