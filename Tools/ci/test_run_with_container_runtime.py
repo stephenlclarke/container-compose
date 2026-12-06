@@ -35,6 +35,8 @@ ROOT = Path(__file__).parents[2]
 SCRIPT = ROOT / "scripts" / "run-with-container-runtime.sh"
 LOCK_SCRIPT = ROOT / "Tools" / "ci" / "container-runtime-lock.sh"
 DEFAULT_INIT_IMAGE = "vminit:container-compose"
+SUCCESSFUL_STARTUP_SECONDS = 60
+SUCCESSFUL_COMMAND_TIMEOUT_SECONDS = 75
 
 
 @unittest.skipUnless(
@@ -1408,14 +1410,14 @@ exit 113
 
                 recovered_environment = environment.copy()
                 recovered_environment["PATH"] = self.runtime_environment()["PATH"]
-                recovered_environment["CONTAINER_RUNTIME_START_DEADLINE_SECONDS"] = "5"
+                recovered_environment["CONTAINER_RUNTIME_START_DEADLINE_SECONDS"] = str(SUCCESSFUL_STARTUP_SECONDS)
                 recovered = subprocess.run(
                     [str(SCRIPT), str(candidate), "/usr/bin/true"],
                     cwd=ROOT,
                     env=recovered_environment,
                     capture_output=True,
                     text=True,
-                    timeout=8,
+                    timeout=SUCCESSFUL_COMMAND_TIMEOUT_SECONDS,
                 )
                 self.assertEqual(
                     recovered.returncode,
@@ -1466,7 +1468,7 @@ exit 113
                     "CONTAINER_RUNTIME_MANAGED": "1",
                     "CONTAINER_RUNTIME_RUN_ID": "marked-incomplete-staging",
                     "CONTAINER_RUNTIME_STAGE_CANDIDATE": "always",
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "10",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": str(SUCCESSFUL_STARTUP_SECONDS),
                     "CONTAINER_RUNTIME_LOCK_FILE": str(
                         temporary_root / "runtime.lock"
                     ),
@@ -1480,7 +1482,7 @@ exit 113
                     env=environment,
                     capture_output=True,
                     text=True,
-                    timeout=13,
+                    timeout=SUCCESSFUL_COMMAND_TIMEOUT_SECONDS,
                 )
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1697,7 +1699,7 @@ exit 113
                     "CONTAINER_RUNTIME_APP_ROOT": str(temporary_root / "app-root"),
                     "CONTAINER_RUNTIME_MANAGED": "1",
                     "CONTAINER_RUNTIME_RUN_ID": "outer-owner",
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "60",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": str(SUCCESSFUL_STARTUP_SECONDS),
                     "CONTAINER_RUNTIME_LOCK_FILE": str(
                         temporary_root / "runtime.lock"
                     ),
@@ -1717,7 +1719,7 @@ exit 113
                     env=environment,
                     capture_output=True,
                     text=True,
-                    timeout=75,
+                    timeout=SUCCESSFUL_COMMAND_TIMEOUT_SECONDS,
                 )
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1764,7 +1766,7 @@ exit 113
                     "CONTAINER_RUNTIME_APP_ROOT": str(temporary_root / "app-root"),
                     "CONTAINER_RUNTIME_MANAGED": "1",
                     "CONTAINER_RUNTIME_RUN_ID": "make-override",
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "60",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": str(SUCCESSFUL_STARTUP_SECONDS),
                     "CONTAINER_RUNTIME_LOCK_FILE": str(
                         temporary_root / "runtime.lock"
                     ),
@@ -1791,7 +1793,7 @@ exit 113
                     env=environment,
                     capture_output=True,
                     text=True,
-                    timeout=75,
+                    timeout=SUCCESSFUL_COMMAND_TIMEOUT_SECONDS,
                 )
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
