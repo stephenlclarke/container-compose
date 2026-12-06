@@ -1,5 +1,5 @@
 {
-  "originHash" : "6279ef9b1aec754cd7fbec4adccc399f53c1a7cec9b5041c81064e4f78433a5a",
+  "originHash" : "d77b5e9cb37f7a155a7ecfe74738fc82f4127f67d4536fb357dc2d5930857595",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/stephenlclarke/container.git",
       "state" : {
-        "revision" : "2e4a04d70d52216391454a5ddfbbd090102f0e09"
+        "revision" : "ff53891f0836ffa5bcc0c0bda6488c76849cec7b"
       }
     },
     {

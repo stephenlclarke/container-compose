@@ -19,6 +19,7 @@
 
 import gzip
 import io
+import json
 import subprocess
 import sys
 import tarfile
@@ -85,6 +86,26 @@ class CreateVminitOCIArchiveTests(unittest.TestCase):
                 capture_output=True,
             )
             self.assertEqual(validation.returncode, 0, validation.stderr)
+
+            with tarfile.open(first) as archive:
+                with archive.extractfile("index.json") as index:
+                    digest = json.load(index)["manifests"][0]["digest"]
+            for expected in (digest, "sha256:" + "0" * 64):
+                with self.subTest(expected=expected):
+                    result = subprocess.run(
+                        [
+                            sys.executable, str(VALIDATOR), "--expected-digest",
+                            expected, str(first), *REFERENCES,
+                        ],
+                        check=False,
+                        text=True,
+                        capture_output=True,
+                    )
+                    if expected == digest:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("released image digest", result.stderr)
 
     def test_validator_rejects_a_stale_containerization_reference(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -482,9 +482,11 @@ prior SHA.
 
 **Scheduled Stable Release** runs every Monday at 09:17 UTC. When the Current build has soaked for seven days and `main` contains source newer than the latest semantic tag, it derives the next version from first-parent Conventional Commit history. It ends successfully without allocating the release runner when there is no release-producing commit or the soak is incomplete, so an unready week is not a failed release. Manual dispatch is the general unattended controller: select milestone, maintenance, or security intent; choose `auto`, `--+`, `-+-`, `+--`, or an exact `MAJOR.MINOR.PATCH`; supply the required maintenance/security reason or exceptional milestone soak-override reason. The same exact helper then resumes or completes the release without a terminal prompt. After it dispatches or reuses the candidate-bound Stable Release Gate, it records the exact run ID and exits the self-hosted bootstrap job. A hosted continuation waits for that run, dispatches and waits for the exact package and documentation runs, and verifies the immutable release and tap. The sole release runner is therefore free to execute each downstream gate instead of being occupied by its own waiter.
 
-The scheduled stable-release workflow and the Current package workflow run only from `main` on the dedicated `container-compose-release` Apple-silicon self-hosted runner. It creates clean, disposable stack checkouts, reconstructs the read-only Apple remotes and Stephen-owned push remotes, and invokes the exact checked-in helper in its internal handoff mode. Normal operator invocations of that helper remain synchronous. This preserves the required local runtime and Docker Compose parity gate, signed semantic tag, source-promotion pull request, stable gate, immutable package assets, and paired Homebrew update without making the runner wait for itself. The separate Current Demo workflow consumes the already-published exact-SHA signed packages on the same hardware-virtualization-capable runner, uses a stable internal-volume runtime path, and applies a process-group deadline. Its exact-commit visual output is retained as a bounded workflow artifact and remains deliberately outside the package, attestation, release, and Homebrew critical path. It never modifies an immutable release. GitHub-hosted macOS workers cannot provide the nested virtualization needed to record Container guest startup, so they must never publish that recording.
+Current and stable **packaging** select a GitHub-hosted Apple Silicon Mac. Before checkout or access to signing credentials, the job checks the runner environment, OS and architecture. Its staging directory exists only for that job. Do not rely on it to recover previously signed files after a retry.
 
-Bootstrap that runner once on the release Mac after its normal build prerequisites and GitHub CLI login are in place:
+The legacy scheduled controller, stable gate and Current Demo below are separate workflows. Keep them disabled during the hosted migration. Do not register the supervised test Mac to run them. Its only role is to download the agreed candidate and verified dependencies, run the native cases under supervision, and return results for those exact bytes. Do not publish a newly built archive on the strength of results for an earlier archive.
+
+The previous unattended setup used this command (historical reference, not part of supervised testing):
 
 ```sh
 ./scripts/install-scheduled-release-runner.sh
@@ -744,6 +746,19 @@ CONTAINER_COMPOSE_CONTAINER=/path/to/container make docker-compose-parity
 To deliberately update either pinned Docker reference, change both the Makefile default and the documented expected behavior in the same reviewed pull request. Ad-hoc overrides are for investigation only; they are not release evidence.
 
 ## Package Archive
+
+The matched host runtime comes from the Container fork's signed `container-homebrew-main-release-arm64.tar.gz` archive. Record the producer tag and archive SHA-256 under `components.container.runtimeRelease` (`tag`, `sha256`) in `Tools/release/stack-refs.json`. Both packaging lanes require a published branch prerelease whose tag points to the full pinned commit. Before download, they compare the Containerization and Engine API forks and revisions in that commit's `Package.resolved` with Compose's lock. The Containerization revision must also match the stack lock. The lanes verify the reviewed bytes and the hosted producer attestation against the Container commit. The runtime is not rebuilt or re-signed. Its checksum must still match after final staging.
+
+The **Verify released Container runtime** check downloads the same archive on a GitHub-hosted Linux runner and checks it against the Compose package lock. It does not execute the archive or qualify a guest image or native VM case.
+
+K8s is a documentation source, not a runtime dependency. The stable release helper
+pins its tag and commit in `Tools/release/documentation-refs.json`. It stops if the
+newest published K8s release lacks an uploaded ARM64 plugin or its checksum. It
+does not silently select an older release.
+
+For a Current VM-init package, pin the Containerization fork commit in `Tools/release/stack-refs.json`. In that component's `guestRuntime` object, record `manifestSHA256` for `guest-runtime.json` and `archiveSHA256` for `vminit.oci.tar` from its verified `guest-runtime-<full-commit>` GitHub Release. Packaging verifies both files, the producer identity, and that both image names resolve to the published registry digest. It stages the original archive unchanged. A missing release or pin stops packaging; it does not repack a filesystem, use an expiring Actions artifact or build from source.
+
+Before a build, preflight checks the published filesystem, manifest, image and checksum entries. It verifies the small manifest against its pin, confirms that the guest and macOS jobs passed on that commit, and compares the public registry tag with the manifest digest. The full OCI download and byte check happen during staging.
 
 Build the release archive consumed by Homebrew and the install guide:
 
