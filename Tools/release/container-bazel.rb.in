@@ -1,8 +1,151 @@
+require "json"
+
 class Container < Formula
+  SIGNED_PAYLOAD_RESTORE = <<~'RUBY'.freeze
+    require "digest"
+    require "json"
+    require "pathname"
+    require "tmpdir"
+
+    class SignedPayloadPostInstall
+      attr_reader :prefix
+
+      def initialize(prefix, homebrew_prefix = nil, homebrew_cellar = nil)
+        @prefix = Pathname.new(prefix)
+        @homebrew_prefix = Pathname.new(homebrew_prefix) if homebrew_prefix
+        @homebrew_cellar = Pathname.new(homebrew_cellar) if homebrew_cellar
+      end
+
+      def odie(message)
+        raise message
+      end
+
+      def restore_archive(archive, expected, files, root_name)
+        archive = Pathname.new(archive)
+        if !archive.file? || archive.symlink? || archive.realpath != archive ||
+           File.stat(archive).uid != Process.uid || Digest::SHA256.file(archive).hexdigest != expected
+          odie "Immutable signed payload archive differs"
+        end
+        Dir.mktmpdir("signed-payload-restore") do |directory|
+          unless system("/usr/bin/tar", "-xzf", archive.to_s, "-C", directory)
+            odie "Cannot extract the verified signed payload"
+          end
+          source_root = Pathname.new(directory).realpath
+          source_root /= root_name if root_name != "." && (source_root/root_name).directory?
+          restore_signed_files(source_root, files)
+        end
+      end
+
+      def restore_signed_files(source_root, files)
+        runtime_root = prefix.realpath
+        if runtime_root != prefix || File.stat(runtime_root).uid != Process.uid
+          odie "Signed payload destination keg is aliased"
+        end
+        admitted = files.map do |source_name, destination_name, expected|
+          escaped = [source_name, destination_name].any? do |name|
+            Pathname.new(name).absolute? || name.split("/").include?("..")
+          end
+          if escaped
+            odie "Signed payload path escapes its admitted root"
+          end
+          source = source_root/source_name
+          destination = prefix/destination_name
+          if !source.file? || source.symlink? || source.realpath != source ||
+             Digest::SHA256.file(source).hexdigest != expected
+            odie "Immutable signed payload source differs"
+          end
+          if !destination.file? || destination.symlink? || File.lstat(destination).nlink != 1 ||
+             File.stat(destination).uid != Process.uid
+            odie "Signed payload destination is not an owned regular file"
+          end
+          parent = destination.parent
+          until parent == prefix
+            if !parent.directory? || parent.symlink? || parent.realpath != parent || File.stat(parent).uid != Process.uid
+              odie "Signed payload destination parent is aliased"
+            end
+            parent = parent.parent
+          end
+          [source, destination, expected]
+        end
+        admitted.each do |source, destination, expected|
+          temporary = destination.parent/".#{destination.basename}.signed-restore-#{Process.pid}"
+          created = nil
+          begin
+            File.open(temporary, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0755) do |output|
+              created = [output.stat.dev, output.stat.ino]
+              File.open(source, File::RDONLY | File::NOFOLLOW) { |input| IO.copy_stream(input, output) }
+              output.flush
+              output.fsync
+            end
+            odie "Restored signed payload bytes differ" if Digest::SHA256.file(temporary).hexdigest != expected
+            if destination.symlink? || !destination.file? || File.lstat(destination).nlink != 1 ||
+               destination.parent.realpath != destination.parent
+              odie "Signed payload destination changed before replacement"
+            end
+            File.rename(temporary, destination)
+            odie "Installed signed payload bytes differ" if Digest::SHA256.file(destination).hexdigest != expected
+          ensure
+            if created && temporary.exist? && !temporary.symlink? &&
+               [File.lstat(temporary).dev, File.lstat(temporary).ino] == created
+              File.unlink(temporary)
+            end
+          end
+        end
+      end
+
+      def register_plugin
+        compose_plugin = @homebrew_prefix/"opt/container-compose/libexec/container-plugins/compose"
+        return unless compose_plugin.directory?
+
+        # Register only the installed plugin in this formula's own keg. Never stop
+        # services or replace an existing foreign file, directory, or link.
+        runtime_root = prefix.realpath
+        compose_root = (@homebrew_cellar/"container-compose").realpath
+        if runtime_root != prefix || File.stat(runtime_root).uid != Process.uid
+          odie "Runtime keg ownership changed"
+        end
+        compose_keg = (@homebrew_prefix/"opt/container-compose").realpath
+        if compose_keg.parent != compose_root ||
+           compose_plugin.realpath != compose_keg/"libexec/container-plugins/compose"
+          odie "Compose plugin escapes its installed keg"
+        end
+        odie "Compose plugin ownership changed" if File.stat(compose_plugin.realpath).uid != Process.uid
+        plugin_parent = prefix/"libexec"
+        if !plugin_parent.directory? || plugin_parent.symlink? || plugin_parent.realpath != plugin_parent
+          odie "Runtime plugin parent is aliased"
+        end
+        plugin_dir = plugin_parent/"container-plugins"
+        if plugin_dir.exist? || plugin_dir.symlink?
+          if !plugin_dir.directory? || plugin_dir.symlink? || plugin_dir.realpath != plugin_dir
+            odie "Runtime plugin directory is aliased"
+          end
+        else
+          plugin_dir.mkpath
+        end
+        odie "Runtime plugin directory ownership changed" if File.stat(plugin_dir).uid != Process.uid
+        plugin_link = plugin_dir/"compose"
+        if plugin_link.symlink?
+          if plugin_link.readlink != compose_plugin || plugin_link.realpath != compose_plugin.realpath
+            odie "Refusing to replace a foreign Compose link"
+          end
+          return
+        end
+        odie "Refusing to replace an existing Compose entry" if plugin_link.exist?
+        File.symlink(compose_plugin, plugin_link)
+      end
+    end
+
+    if $PROGRAM_NAME == __FILE__
+      prefix, archive, expected, root_name, homebrew_prefix, homebrew_cellar, *files = ARGV
+      raise "Incomplete signed payload inventory" unless (files.length % 3).zero?
+      restorer = SignedPayloadPostInstall.new(prefix, homebrew_prefix.empty? ? nil : homebrew_prefix, homebrew_cellar.empty? ? nil : homebrew_cellar)
+      restorer.restore_archive(archive, expected, files.each_slice(3).to_a, root_name)
+      restorer.register_plugin unless homebrew_prefix.empty?
+    end
+  RUBY
   desc "Create and run Linux containers using lightweight virtual machines"
   homepage "https://apple.github.io/container/documentation/"
   url "https://github.com/stephenlclarke/container-compose/releases/download/0.16.0/container-release-arm64.tar.gz"
-  version "0.16.0"
   sha256 "d4a9bd8e9d332b0bfbf67fc5b0b3a99c977b66d6cc50f5954b36f3263a2cf696"
   license "Apache-2.0"
 
@@ -14,7 +157,18 @@ class Container < Formula
     sha256 "@RUNTIME_NOTICES_SHA256@"
   end
 
+  resource "signed-payload" do
+    url "https://github.com/stephenlclarke/container-compose/releases/download/0.16.0/container-release-arm64.tar.gz"
+    sha256 "d4a9bd8e9d332b0bfbf67fc5b0b3a99c977b66d6cc50f5954b36f3263a2cf696"
+  end
+
   def install
+    signed_payload = resource("signed-payload")
+    signed_payload.verify_download_integrity(signed_payload.cached_download)
+    libexec.mkpath
+    cp signed_payload.cached_download, libexec/"signed-payload.tar.gz"
+    (libexec/"restore-signed-payload.rb").write(SIGNED_PAYLOAD_RESTORE)
+
     bin.install "bin/container"
     bin.install "bin/container-apiserver"
     bin.install "bin/container-engine"
@@ -30,44 +184,57 @@ class Container < Formula
     resource("release-notices").stage do
       notice_names = ["LICENSE", "THIRD-PARTY-NOTICES.md", "SOURCE-AVAILABILITY.md"]
       notice_files = Pathname.pwd.children.sort
-      odie "Runtime release notices have an unexpected layout" unless notice_files.map(&:basename).map(&:to_s).sort == notice_names.sort
+      if notice_files.map { |file| file.basename.to_s }.sort != notice_names.sort
+        odie "Runtime release notices have an unexpected layout"
+      end
       notice_files.each do |file|
-        odie "Runtime release notice is not a regular text file" unless file.file? && !file.symlink?
+        odie "Runtime release notice is not a regular text file" if !file.file? || file.symlink?
         text = File.read(file, encoding: "UTF-8")
-        odie "Runtime release notice is not nonempty UTF-8 text" unless text.valid_encoding? && !text.empty? && !text.include?("\0")
+        if !text.valid_encoding? || text.empty? || text.include?("\0")
+          odie "Runtime release notice is not nonempty UTF-8 text"
+        end
       end
       (libexec/"share/licenses/container").install notice_files
     end
   end
 
-  def post_install
-    compose_plugin = HOMEBREW_PREFIX/"opt/container-compose/libexec/container-plugins/compose"
-    return unless compose_plugin.directory?
-
-    # Register only the installed plugin in this formula's own keg. Never stop
-    # services or replace an existing foreign file, directory, or link.
-    runtime_root = prefix.realpath
-    compose_root = (HOMEBREW_CELLAR/"container-compose").realpath
-    odie "Runtime keg ownership changed" unless runtime_root == prefix && File.stat(runtime_root).uid == Process.uid
-    compose_keg = (HOMEBREW_PREFIX/"opt/container-compose").realpath
-    odie "Compose plugin escapes its installed keg" unless compose_keg.parent == compose_root && compose_plugin.realpath == compose_keg/"libexec/container-plugins/compose"
-    odie "Compose plugin ownership changed" unless File.stat(compose_plugin.realpath).uid == Process.uid
-    plugin_parent = prefix/"libexec"
-    odie "Runtime plugin parent is aliased" unless plugin_parent.directory? && !plugin_parent.symlink? && plugin_parent.realpath == plugin_parent
-    plugin_dir = plugin_parent/"container-plugins"
-    if plugin_dir.exist? || plugin_dir.symlink?
-      odie "Runtime plugin directory is aliased" unless plugin_dir.directory? && !plugin_dir.symlink? && plugin_dir.realpath == plugin_dir
-    else
-      plugin_dir.mkpath
-    end
-    odie "Runtime plugin directory ownership changed" unless File.stat(plugin_dir).uid == Process.uid
-    plugin_link = plugin_dir/"compose"
-    if plugin_link.symlink?
-      odie "Refusing to replace a foreign Compose link" unless plugin_link.readlink == compose_plugin && plugin_link.realpath == compose_plugin.realpath
-      return
-    end
-    odie "Refusing to replace an existing Compose entry" if plugin_link.exist?
-    ln_s compose_plugin, plugin_link
+  post_install_steps do
+    run "/usr/bin/ruby",
+        args:           ["{{prefix}}/libexec/restore-signed-payload.rb",
+                         "{{prefix}}",
+                         "{{prefix}}/libexec/signed-payload.tar.gz",
+                         "d4a9bd8e9d332b0bfbf67fc5b0b3a99c977b66d6cc50f5954b36f3263a2cf696",
+                         ".",
+                         "{{HOMEBREW_PREFIX}}",
+                         "{{HOMEBREW_CELLAR}}",
+                         "bin/container",
+                         "libexec/bin/container",
+                         "6cdefe21e349b76dd3e91a064974c6889a6a79e513e84a8b63f1303ffbacdf1a",
+                         "bin/container-engine",
+                         "libexec/bin/container-engine",
+                         "ac5b4714c1843fcff7c921e1b5f779e0541c9facf556a5e4cf2f3fd1ab281741",
+                         "bin/container-apiserver",
+                         "libexec/bin/container-apiserver",
+                         "4648b612e7dea3dde8026ace2d31dc6ba50009eba37e098682a47c5c8dc9d3a8",
+                         "libexec/container/plugins/k8s/bin/k8s",
+                         "libexec/container/plugins/k8s/bin/k8s",
+                         "08fe1627e1a2bf2c7df70a7f1ce94f412469c543abd7d8e2e3c079e454e2a992",
+                         "libexec/container/plugins/container-runtime-linux/bin/container-runtime-linux",
+                         "libexec/container/plugins/container-runtime-linux/bin/container-runtime-linux",
+                         "b9471ca04dfdd61d2b9718c6fe72d59ea3bb80ed076babbd2abc319db794ddbe",
+                         "libexec/container/plugins/machine-apiserver/bin/machine-apiserver",
+                         "libexec/container/plugins/machine-apiserver/bin/machine-apiserver",
+                         "c1197f4286da4661c149b7fa04c139f0032a50c83b5f853654a0b77457775ebf",
+                         "libexec/container/plugins/container-core-images/bin/container-core-images",
+                         "libexec/container/plugins/container-core-images/bin/container-core-images",
+                         "2a294967dd59836d02520632274128fa76057ed8f3d318973c2026fad9aaaadc",
+                         "libexec/container/plugins/container-network-vmnet/bin/container-network-vmnet",
+                         "libexec/container/plugins/container-network-vmnet/bin/container-network-vmnet",
+                         "cd7dd0d979f4396d55500c28015f13954bd459b13bb0b15e5b3d5ffb4150c32c",
+                         "libexec/container/helpers/container-semantic-helper",
+                         "libexec/container/helpers/container-semantic-helper",
+                         "c0194d0fb19da77b2a491c2c8c3b51271adaecd6ff8cb31e96f5df42c44e427f"],
+        writable_paths: ["{{prefix}}"]
   end
 
   def caveats
@@ -89,7 +256,9 @@ class Container < Formula
   end
 
   test do
-    assert_match "container CLI version 0.0.0 (commit: f86fea2)", shell_output("#{bin}/container --version")
+    version_output = shell_output("#{bin}/container --version")
+    assert_match "container CLI version 0.0.0 (", version_output
+    assert_match(/(?:\(|, )commit: f86fea2(?:, |\))/, version_output)
     assert_match "List running containers", shell_output("#{bin}/container list --help")
     assert_predicate bin/"container-engine", :executable?
     assert_predicate libexec/"container/helpers/container-semantic-helper", :executable?
