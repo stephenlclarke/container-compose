@@ -26,7 +26,7 @@ struct ComposeUpAttachedOutputRendererTests {
         let emitted = OutputDataRecorder()
         let renderer = makeRenderer { emitted.append($0) }
         let payload = Data(repeating: 0x61, count: 1_100_003)
-        let chunkSizes = [257, 8191, 33, 16_384, 1003]
+        let chunkSizes = [257, 8191, 33, 16384, 1003]
         var offset = 0
         var chunkIndex = 0
 
