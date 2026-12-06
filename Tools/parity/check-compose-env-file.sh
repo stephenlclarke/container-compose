@@ -29,7 +29,7 @@
 #   DOCKER_COMPOSE     Docker Compose command to compare with. Defaults to
 #                      "docker compose" when available, otherwise docker-compose.
 #
-# This script is intentionally local-only and is not part of CI. It verifies
+# This script runs without a container engine in hosted CI. It verifies
 # Docker Compose V2 accepts service env_file long syntax with optional missing
 # files and raw values, then verifies container-compose preserves the metadata
 # and renders the resolved runtime environment without forwarding env files to

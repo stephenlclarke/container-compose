@@ -69,13 +69,16 @@ class ClassifyCIChangesTests(unittest.TestCase):
                 self.assertTrue(scope.tools)
                 self.assertTrue(scope.runtime)
 
-    def test_swift_runtime_drivers_select_both_scopes(self) -> None:
+    def test_runtime_drivers_select_both_scopes(self) -> None:
         for path in sorted(CLASSIFIER.RUNTIME_DRIVER_PATHS):
             with self.subTest(path=path):
                 scope = CLASSIFIER.classify([path])
                 self.assertTrue(scope.heavy)
                 self.assertTrue(scope.tools)
                 self.assertTrue(scope.runtime)
+
+    def test_cli_parity_allowlist_selects_hosted_runtime(self) -> None:
+        self.assertTrue(CLASSIFIER.classify(["Tools/parity/compose-cli-surface.allowlist"]).runtime)
 
     def test_mixed_and_makefile_changes_select_both_scopes(self) -> None:
         for paths in (
