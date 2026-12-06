@@ -1,7 +1,7 @@
 diff --git a/BUILD.bazel b/BUILD.bazel
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,26 @@
 +# Metadata-only overlay; upstream source and dependency versions are unchanged.
 +load("@rules_license//rules:license.bzl", "license")
 +load("@rules_license//rules:package_info.bzl", "package_info")
@@ -9,42 +9,34 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +
 +package_info(
 +    name = "gazelle_generated_package_info",
-+    package_name = "gopkg.in/yaml.v3",
-+    package_version = "3.0.1",
-+    package_url = "https://gopkg.in/yaml.v3",
-+    purl = "pkg:golang/gopkg.in/yaml.v3@v3.0.1",
++    package_name = "github.com/containerd/log/otel",
++    package_version = "0.1.0",
++    package_url = "https://github.com/containerd/log/otel",
++    purl = "pkg:golang/github.com/containerd/log/otel@v0.1.0",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/gopkg.in/yaml.v3@v3.0.1",
++    purl = "pkg:golang/github.com/containerd/log/otel@v0.1.0",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
-+    package_name = "gopkg.in/yaml.v3",
-+    package_version = "v3.0.1",
-+    package_url = "https://gopkg.in/yaml.v3",
-+)
-+license(
-+    name = "cf_notice_1",
-+    license_text = "NOTICE",
-+    package_name = "gopkg.in/yaml.v3",
-+    package_version = "v3.0.1",
-+    package_url = "https://gopkg.in/yaml.v3",
++    package_name = "github.com/containerd/log/otel",
++    package_version = "v0.1.0",
++    package_url = "https://github.com/containerd/log/otel",
 +)
 +
 diff --git a/REPO.bazel b/REPO.bazel
 new file mode 100644
 --- /dev/null
 +++ b/REPO.bazel
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,7 @@
 +repo(
 +    default_package_metadata = [
 +        "//:gazelle_generated_package_info",
 +        "//:package_metadata",
 +        "//:cf_notice_0",
-+        "//:cf_notice_1",
 +    ],
 +)

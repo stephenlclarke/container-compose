@@ -10,28 +10,28 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "github.com/compose-spec/compose-go/v2",
-+    package_version = "2.14.0",
++    package_version = "2.16.2",
 +    package_url = "https://github.com/compose-spec/compose-go/v2",
-+    purl = "pkg:golang/github.com/compose-spec/compose-go/v2@v2.14.0",
++    purl = "pkg:golang/github.com/compose-spec/compose-go/v2@v2.16.2",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/github.com/compose-spec/compose-go/v2@v2.14.0",
++    purl = "pkg:golang/github.com/compose-spec/compose-go/v2@v2.16.2",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
 +    package_name = "github.com/compose-spec/compose-go/v2",
-+    package_version = "v2.14.0",
++    package_version = "v2.16.2",
 +    package_url = "https://github.com/compose-spec/compose-go/v2",
 +)
 +license(
 +    name = "cf_notice_1",
 +    license_text = "NOTICE",
 +    package_name = "github.com/compose-spec/compose-go/v2",
-+    package_version = "v2.14.0",
++    package_version = "v2.16.2",
 +    package_url = "https://github.com/compose-spec/compose-go/v2",
 +)
 +

@@ -10,28 +10,28 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 +package_info(
 +    name = "gazelle_generated_package_info",
 +    package_name = "google.golang.org/grpc",
-+    package_version = "1.83.2",
++    package_version = "1.85.0",
 +    package_url = "https://google.golang.org/grpc",
-+    purl = "pkg:golang/google.golang.org/grpc@v1.83.2",
++    purl = "pkg:golang/google.golang.org/grpc@v1.85.0",
 +    visibility = ["//visibility:public"],
 +)
 +package_metadata(
 +    name = "package_metadata",
-+    purl = "pkg:golang/google.golang.org/grpc@v1.83.2",
++    purl = "pkg:golang/google.golang.org/grpc@v1.85.0",
 +    visibility = ["//visibility:public"],
 +)
 +license(
 +    name = "cf_notice_0",
 +    license_text = "LICENSE",
 +    package_name = "google.golang.org/grpc",
-+    package_version = "v1.83.2",
++    package_version = "v1.85.0",
 +    package_url = "https://google.golang.org/grpc",
 +)
 +license(
 +    name = "cf_notice_1",
 +    license_text = "NOTICE.txt",
 +    package_name = "google.golang.org/grpc",
-+    package_version = "v1.83.2",
++    package_version = "v1.85.0",
 +    package_url = "https://google.golang.org/grpc",
 +)
 +

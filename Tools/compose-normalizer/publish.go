@@ -869,7 +869,7 @@ func generatePublishImageDigestsOverride(project *types.Project, resolver func(r
 	}
 	for name, service := range resolved.Services {
 		override.Services[name] = types.ServiceConfig{
-			Image: service.Image,
+			ContainerSpec: types.ContainerSpec{Image: service.Image},
 		}
 	}
 	return override.MarshalYAML()
