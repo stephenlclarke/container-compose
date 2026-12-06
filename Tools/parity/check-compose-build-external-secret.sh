@@ -21,6 +21,7 @@
 #
 # OPTIONS:
 #   --strict    Fail when Docker Compose V2, Docker Engine, or container-compose is unavailable.
+#   --keychain-only  Verify the temporary Keychain fixture without Docker or a VM.
 #   -h, --help  Show this help.
 #
 # ENVIRONMENT:
@@ -59,6 +60,7 @@ readonly KEYCHAIN_PASSWORD="container-compose-parity-fixture"
 readonly KEYCHAIN_HELPER="$REPO_ROOT/Tools/parity/keychain_fixture.py"
 
 STRICT=0
+KEYCHAIN_ONLY=0
 CONTAINER_COMPOSE="${CONTAINER_COMPOSE:-$REPO_ROOT/.build/debug/compose}"
 CONTAINER_COMPOSE_NORMALIZER="${CONTAINER_COMPOSE_NORMALIZER:-$REPO_ROOT/Tools/compose-normalizer/compose-normalizer}"
 export CONTAINER_COMPOSE_NORMALIZER
@@ -86,6 +88,7 @@ parse_args() {
     while (($# > 0)); do
         case "$1" in
             --strict) STRICT=1; shift ;;
+            --keychain-only) KEYCHAIN_ONLY=1; shift ;;
             -h | --help) usage; exit 0 ;;
             *) error "unknown argument: $1"; usage >&2; return 2 ;;
         esac
@@ -148,9 +151,9 @@ prepare_work_dir() {
 prepare_keychain() {
     KEYCHAIN_JOURNAL_DIR="${COMPOSE_PARITY_KEYCHAIN_JOURNAL_DIR:-$WORK_DIR/keychain-transaction}"
     KEYCHAIN_OWNER="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
-    printf '%s' "$KEYCHAIN_PASSWORD" | python3 "$KEYCHAIN_HELPER" prepare \
+    KEYCHAIN_PATH="$(printf '%s' "$KEYCHAIN_PASSWORD" | python3 "$KEYCHAIN_HELPER" prepare \
         --journal-dir "$KEYCHAIN_JOURNAL_DIR" --account "$KEYCHAIN_ACCOUNT" \
-        --owner "$KEYCHAIN_OWNER" >/dev/null
+        --owner "$KEYCHAIN_OWNER")"
 }
 
 # Restore the keychain transaction before discarding any retained work files.
@@ -168,16 +171,18 @@ cleanup() {
             --file "$COMPOSE_FILE" \
             down --rmi all --volumes --remove-orphans >/dev/null 2>&1 || true
     fi
-    "$CONTAINER_COMPOSE" \
-        --ansi never \
-        --project-directory "$FIXTURE_DIR" \
-        --project-name "$CONTAINER_PROJECT_NAME" \
-        --file "$COMPOSE_FILE" \
-        down --rmi all --volumes --remove-orphans >/dev/null 2>&1 || true
+    if ((KEYCHAIN_ONLY == 0)); then
+        "$CONTAINER_COMPOSE" \
+            --ansi never \
+            --project-directory "$FIXTURE_DIR" \
+            --project-name "$CONTAINER_PROJECT_NAME" \
+            --file "$COMPOSE_FILE" \
+            down --rmi all --volumes --remove-orphans >/dev/null 2>&1 || true
+    fi
     if [[ -n "$KEYCHAIN_JOURNAL_DIR" ]]; then
         if ! python3 "$KEYCHAIN_HELPER" recover --journal-dir "$KEYCHAIN_JOURNAL_DIR" --owner "$KEYCHAIN_OWNER"; then
             error "keychain restoration is incomplete; retained journal: $KEYCHAIN_JOURNAL_DIR"
-            return 1
+            exit 1
         fi
     fi
     if [[ -n "$WORK_DIR" ]]; then
@@ -299,11 +304,7 @@ check_container_live() {
         return 1
     fi
     "$CONTAINER_BINARY" system status >/dev/null
-    # This value is a public parity marker, not a credential. An invocation-
-    # private, unlocked keychain keeps the fixture noninteractive without
-    # changing the access policy of the user's login keychain.
     prepare_keychain
-
     EXTERNAL_SECRET_NAME="$KEYCHAIN_ACCOUNT" \
         CONTAINER_BIN="$CONTAINER_BINARY" \
         CONTAINER_COMPOSE_CONTAINER="$CONTAINER_BINARY" \
@@ -330,6 +331,20 @@ check_container_live() {
 
 main() {
     parse_args "$@"
+    if [[ "$CONTAINER_COMPOSE_LIVE" == 1 || "$KEYCHAIN_ONLY" == 1 ]]; then
+        if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ||
+            -f "$HOME/.config/container-stack/pause-host-tests" ]]; then
+            warning 'SKIP: temporary Keychain fixture requires a GitHub-hosted runner without a local pause'
+            return 77
+        fi
+    fi
+    if ((KEYCHAIN_ONLY)); then
+        prepare_work_dir
+        trap cleanup EXIT
+        prepare_keychain
+        [[ "$(security find-generic-password -s com.apple.container-compose -a "$KEYCHAIN_ACCOUNT" -w "$KEYCHAIN_PATH")" == "$EXPECTED_OUTPUT" ]]
+        return
+    fi
     detect_docker_compose
     check_tools
     prepare_work_dir

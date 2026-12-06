@@ -29,6 +29,12 @@ import uuid
 SCRIPT = Path(__file__).with_name("manage-release-gate-runtime.sh")
 
 
+@unittest.skipUnless(
+    os.environ.get("GITHUB_ACTIONS") == "true"
+    and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    and not (Path.home() / ".config/container-stack/pause-host-tests").is_file(),
+    "Runtime service harness tests require GitHub-hosted Actions",
+)
 class ManageReleaseGateRuntimeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="c.", dir="/tmp")
