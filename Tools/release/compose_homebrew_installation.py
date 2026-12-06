@@ -410,10 +410,7 @@ def transaction(core, context, arguments):
                 self.trust_attempted = True
                 self.trust_attempts.add(name)
                 self.call('trust', '--formula', full, timeout=120)
-                # The imperative owned-keg checks cannot be expressed by the
-                # declarative post-install DSL; keep every other audit enabled.
-                self.call('style', '--formula', '--except-cops=FormulaAudit/InstallSteps', full, timeout=300)
-                self.call('audit', '--formula', '--strict', '--online', '--skip-style', full, timeout=300)
+                self.call('audit', '--formula', '--strict', '--online', full, timeout=300)
                 self.call('fetch', '--formula', '--force', full)
                 # Record Brew relocation before running the admitted signed
                 # payload restoration and bounded registration post-install.

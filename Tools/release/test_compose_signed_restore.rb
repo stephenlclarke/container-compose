@@ -12,13 +12,15 @@ class Formula
   def odie(message); raise message; end
 end
 load File.join(__dir__,"container-bazel.rb.in")
+load File.join(__dir__,"container-compose-bazel.rb.in")
+eval(Container::SIGNED_PAYLOAD_RESTORE, TOPLEVEL_BINDING, "signed-payload-restore.rb")
 class SignedRestoreTest < Minitest::Test
   def setup
     @temporary=Dir.mktmpdir;@root=Pathname.new(@temporary).realpath
     @source=@root/"source";@keg=@root/"keg";FileUtils.mkdir_p(@source);FileUtils.mkdir_p(@keg/"libexec/bin")
     (@source/"signed").write("original signed payload bytes");(@keg/"libexec/bin/tool").write("Brew relocated bytes")
     @hash=Digest::SHA256.file(@source/"signed").hexdigest
-    @formula=Container.new;@formula.fixture_prefix=@keg
+    @formula=SignedPayloadPostInstall.new(@keg.to_s)
   end
   def teardown;FileUtils.rm_rf(@temporary);end
   def files;[["signed","libexec/bin/tool",@hash]];end
@@ -50,5 +52,36 @@ class SignedRestoreTest < Minitest::Test
   def test_escape_destination_rejects_without_mutation
     assert_raises(RuntimeError){@formula.restore_signed_files(@source,[["signed","../foreign",@hash]])}
     refute((@root/"foreign").exist?)
+  end
+  def archive
+    path=@root/"payload.tar.gz"
+    assert(system("/usr/bin/tar","-czf",path.to_s,"-C",@source.to_s,"."))
+    [path,Digest::SHA256.file(path).hexdigest]
+  end
+  def test_both_formulae_install_the_same_restoration_program
+    assert_equal(Container::SIGNED_PAYLOAD_RESTORE,ContainerCompose::SIGNED_PAYLOAD_RESTORE)
+  end
+  def test_verified_archive_restores_the_original_signed_bytes
+    path,digest=archive
+    @formula.restore_archive(path,digest,files,".")
+    assert_equal("original signed payload bytes",(@keg/"libexec/bin/tool").read)
+  end
+  def test_altered_archive_is_rejected_before_destination_mutation
+    path,digest=archive
+    path.write("altered archive")
+    assert_raises(RuntimeError){@formula.restore_archive(path,digest,files,".")}
+    assert_equal("Brew relocated bytes",(@keg/"libexec/bin/tool").read)
+  end
+  def test_aliased_archive_is_rejected
+    path,digest=archive
+    link=@root/"alias.tar.gz";File.symlink(path,link)
+    assert_raises(RuntimeError){@formula.restore_archive(link,digest,files,".")}
+    assert_equal("Brew relocated bytes",(@keg/"libexec/bin/tool").read)
+  end
+  def test_installed_program_runs_with_the_declarative_step_arguments
+    path,digest=archive
+    program=@root/"restore.rb";program.write(ContainerCompose::SIGNED_PAYLOAD_RESTORE)
+    assert(system("/usr/bin/ruby",program.to_s,@keg.to_s,path.to_s,digest,"compose","","",*files.flatten))
+    assert_equal("original signed payload bytes",(@keg/"libexec/bin/tool").read)
   end
 end

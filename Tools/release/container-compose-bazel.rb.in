@@ -1,6 +1,148 @@
-require "digest"
+require "json"
 
 class ContainerCompose < Formula
+  SIGNED_PAYLOAD_RESTORE = <<~'RUBY'.freeze
+    require "digest"
+    require "json"
+    require "pathname"
+    require "tmpdir"
+
+    class SignedPayloadPostInstall
+      attr_reader :prefix
+
+      def initialize(prefix, homebrew_prefix = nil, homebrew_cellar = nil)
+        @prefix = Pathname.new(prefix)
+        @homebrew_prefix = Pathname.new(homebrew_prefix) if homebrew_prefix
+        @homebrew_cellar = Pathname.new(homebrew_cellar) if homebrew_cellar
+      end
+
+      def odie(message)
+        raise message
+      end
+
+      def restore_archive(archive, expected, files, root_name)
+        archive = Pathname.new(archive)
+        if !archive.file? || archive.symlink? || archive.realpath != archive ||
+           File.stat(archive).uid != Process.uid || Digest::SHA256.file(archive).hexdigest != expected
+          odie "Immutable signed payload archive differs"
+        end
+        Dir.mktmpdir("signed-payload-restore") do |directory|
+          unless system("/usr/bin/tar", "-xzf", archive.to_s, "-C", directory)
+            odie "Cannot extract the verified signed payload"
+          end
+          source_root = Pathname.new(directory).realpath
+          source_root /= root_name if root_name != "." && (source_root/root_name).directory?
+          restore_signed_files(source_root, files)
+        end
+      end
+
+      def restore_signed_files(source_root, files)
+        runtime_root = prefix.realpath
+        if runtime_root != prefix || File.stat(runtime_root).uid != Process.uid
+          odie "Signed payload destination keg is aliased"
+        end
+        admitted = files.map do |source_name, destination_name, expected|
+          escaped = [source_name, destination_name].any? do |name|
+            Pathname.new(name).absolute? || name.split("/").include?("..")
+          end
+          if escaped
+            odie "Signed payload path escapes its admitted root"
+          end
+          source = source_root/source_name
+          destination = prefix/destination_name
+          if !source.file? || source.symlink? || source.realpath != source ||
+             Digest::SHA256.file(source).hexdigest != expected
+            odie "Immutable signed payload source differs"
+          end
+          if !destination.file? || destination.symlink? || File.lstat(destination).nlink != 1 ||
+             File.stat(destination).uid != Process.uid
+            odie "Signed payload destination is not an owned regular file"
+          end
+          parent = destination.parent
+          until parent == prefix
+            if !parent.directory? || parent.symlink? || parent.realpath != parent || File.stat(parent).uid != Process.uid
+              odie "Signed payload destination parent is aliased"
+            end
+            parent = parent.parent
+          end
+          [source, destination, expected]
+        end
+        admitted.each do |source, destination, expected|
+          temporary = destination.parent/".#{destination.basename}.signed-restore-#{Process.pid}"
+          created = nil
+          begin
+            File.open(temporary, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0755) do |output|
+              created = [output.stat.dev, output.stat.ino]
+              File.open(source, File::RDONLY | File::NOFOLLOW) { |input| IO.copy_stream(input, output) }
+              output.flush
+              output.fsync
+            end
+            odie "Restored signed payload bytes differ" if Digest::SHA256.file(temporary).hexdigest != expected
+            if destination.symlink? || !destination.file? || File.lstat(destination).nlink != 1 ||
+               destination.parent.realpath != destination.parent
+              odie "Signed payload destination changed before replacement"
+            end
+            File.rename(temporary, destination)
+            odie "Installed signed payload bytes differ" if Digest::SHA256.file(destination).hexdigest != expected
+          ensure
+            if created && temporary.exist? && !temporary.symlink? &&
+               [File.lstat(temporary).dev, File.lstat(temporary).ino] == created
+              File.unlink(temporary)
+            end
+          end
+        end
+      end
+
+      def register_plugin
+        compose_plugin = @homebrew_prefix/"opt/container-compose/libexec/container-plugins/compose"
+        return unless compose_plugin.directory?
+
+        # Register only the installed plugin in this formula's own keg. Never stop
+        # services or replace an existing foreign file, directory, or link.
+        runtime_root = prefix.realpath
+        compose_root = (@homebrew_cellar/"container-compose").realpath
+        if runtime_root != prefix || File.stat(runtime_root).uid != Process.uid
+          odie "Runtime keg ownership changed"
+        end
+        compose_keg = (@homebrew_prefix/"opt/container-compose").realpath
+        if compose_keg.parent != compose_root ||
+           compose_plugin.realpath != compose_keg/"libexec/container-plugins/compose"
+          odie "Compose plugin escapes its installed keg"
+        end
+        odie "Compose plugin ownership changed" if File.stat(compose_plugin.realpath).uid != Process.uid
+        plugin_parent = prefix/"libexec"
+        if !plugin_parent.directory? || plugin_parent.symlink? || plugin_parent.realpath != plugin_parent
+          odie "Runtime plugin parent is aliased"
+        end
+        plugin_dir = plugin_parent/"container-plugins"
+        if plugin_dir.exist? || plugin_dir.symlink?
+          if !plugin_dir.directory? || plugin_dir.symlink? || plugin_dir.realpath != plugin_dir
+            odie "Runtime plugin directory is aliased"
+          end
+        else
+          plugin_dir.mkpath
+        end
+        odie "Runtime plugin directory ownership changed" if File.stat(plugin_dir).uid != Process.uid
+        plugin_link = plugin_dir/"compose"
+        if plugin_link.symlink?
+          if plugin_link.readlink != compose_plugin || plugin_link.realpath != compose_plugin.realpath
+            odie "Refusing to replace a foreign Compose link"
+          end
+          return
+        end
+        odie "Refusing to replace an existing Compose entry" if plugin_link.exist?
+        File.symlink(compose_plugin, plugin_link)
+      end
+    end
+
+    if $PROGRAM_NAME == __FILE__
+      prefix, archive, expected, root_name, homebrew_prefix, homebrew_cellar, *files = ARGV
+      raise "Incomplete signed payload inventory" unless (files.length % 3).zero?
+      restorer = SignedPayloadPostInstall.new(prefix, homebrew_prefix.empty? ? nil : homebrew_prefix, homebrew_cellar.empty? ? nil : homebrew_cellar)
+      restorer.restore_archive(archive, expected, files.each_slice(3).to_a, root_name)
+      restorer.register_plugin unless homebrew_prefix.empty?
+    end
+  RUBY
   desc "Docker Compose style plugin for Apple's container CLI"
   homepage "https://github.com/stephenlclarke/container-compose"
   url "https://github.com/stephenlclarke/container-compose/releases/download/0.16.0/container-compose-plugin-release-arm64.tar.gz"
@@ -17,6 +159,10 @@ class ContainerCompose < Formula
   end
 
   def install
+    resource("signed-payload").fetch
+    libexec.install resource("signed-payload").cached_download => "signed-payload.tar.gz"
+    (libexec/"restore-signed-payload.rb").write(SIGNED_PAYLOAD_RESTORE)
+
     plugin = libexec/"container-plugins/compose"
     payload = (buildpath/"compose").directory? ? Dir["compose/*"] : Dir["*"]
     plugin.install payload
@@ -24,80 +170,22 @@ class ContainerCompose < Formula
     bin.install_symlink plugin/"bin/compose" => "container-compose"
   end
 
-  def post_install
-    resource("signed-payload").stage do
-      source_root = Pathname.pwd.realpath
-      source_root /= "compose" if (source_root/"compose").directory?
-      restore_signed_files(source_root, [
-        %w[
-          bin/compose
-          libexec/container-plugins/compose/bin/compose
-          4f59ea3553e19555bf7fc0eb3a9c0ed05342a45fbc6ef12819c165a7336cc098
-        ],
-        %w[
-          resources/compose-normalizer
-          libexec/container-plugins/compose/resources/compose-normalizer
-          b726552fbd2e7436b82f72b0494f06fb1d2bc6fc94d71de4a318fb42d93599bb
-        ],
-      ])
-    end
-  end
-
-  def restore_signed_files(source_root, files)
-    runtime_root = prefix.realpath
-    if runtime_root != prefix || File.stat(runtime_root).uid != Process.uid
-      odie "Signed payload destination keg is aliased"
-    end
-    admitted = files.map do |source_name, destination_name, expected|
-      escaped = [source_name, destination_name].any? do |name|
-        Pathname.new(name).absolute? || name.split("/").include?("..")
-      end
-      if escaped
-        odie "Signed payload path escapes its admitted root"
-      end
-      source = source_root/source_name
-      destination = prefix/destination_name
-      if !source.file? || source.symlink? || source.realpath != source ||
-         Digest::SHA256.file(source).hexdigest != expected
-        odie "Immutable signed payload source differs"
-      end
-      if !destination.file? || destination.symlink? || File.lstat(destination).nlink != 1 ||
-         File.stat(destination).uid != Process.uid
-        odie "Signed payload destination is not an owned regular file"
-      end
-      parent = destination.parent
-      until parent == prefix
-        if !parent.directory? || parent.symlink? || parent.realpath != parent || File.stat(parent).uid != Process.uid
-          odie "Signed payload destination parent is aliased"
-        end
-        parent = parent.parent
-      end
-      [source, destination, expected]
-    end
-    admitted.each do |source, destination, expected|
-      temporary = destination.parent/".#{destination.basename}.signed-restore-#{Process.pid}"
-      created = nil
-      begin
-        File.open(temporary, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0755) do |output|
-          created = [output.stat.dev, output.stat.ino]
-          File.open(source, File::RDONLY | File::NOFOLLOW) { |input| IO.copy_stream(input, output) }
-          output.flush
-          output.fsync
-        end
-        odie "Restored signed payload bytes differ" if Digest::SHA256.file(temporary).hexdigest != expected
-        if destination.symlink? || !destination.file? || File.lstat(destination).nlink != 1 ||
-           destination.parent.realpath != destination.parent
-          odie "Signed payload destination changed before replacement"
-        end
-        File.rename(temporary, destination)
-        odie "Installed signed payload bytes differ" if Digest::SHA256.file(destination).hexdigest != expected
-      ensure
-        if created && temporary.exist? && !temporary.symlink? &&
-           [File.lstat(temporary).dev, File.lstat(temporary).ino] == created
-          File.unlink(temporary)
-        end
-      end
-    end
+  post_install_steps do
+    run "/usr/bin/ruby",
+        args:           ["{{prefix}}/libexec/restore-signed-payload.rb",
+                         "{{prefix}}",
+                         "{{prefix}}/libexec/signed-payload.tar.gz",
+                         "7dce00576a822a386d53047dad2a8c7e38de5f2b6e6e3e4e4bb074e95d65dfdc",
+                         "compose",
+                         "",
+                         "",
+                         "bin/compose",
+                         "libexec/container-plugins/compose/bin/compose",
+                         "4f59ea3553e19555bf7fc0eb3a9c0ed05342a45fbc6ef12819c165a7336cc098",
+                         "resources/compose-normalizer",
+                         "libexec/container-plugins/compose/resources/compose-normalizer",
+                         "b726552fbd2e7436b82f72b0494f06fb1d2bc6fc94d71de4a318fb42d93599bb"],
+        writable_paths: ["{{prefix}}"]
   end
 
   def caveats
