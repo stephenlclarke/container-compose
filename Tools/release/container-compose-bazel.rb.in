@@ -164,7 +164,11 @@ class ContainerCompose < Formula
     (libexec/"restore-signed-payload.rb").write(SIGNED_PAYLOAD_RESTORE)
 
     plugin = libexec/"container-plugins/compose"
-    payload = (buildpath/"compose").directory? ? Dir["compose/*"] : Dir["*"]
+    payload = if (buildpath/"compose").directory?
+      Dir["compose/*"]
+    else
+      Dir["*"]
+    end
     plugin.install payload
 
     bin.install_symlink plugin/"bin/compose" => "container-compose"
