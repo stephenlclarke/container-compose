@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 
-TEMPLATE_SHA256='371d74994da94b0ddc14b33c1b30ced890ba7be6a5bf82462e6cb1df5ee7e285'
+TEMPLATE_SHA256='64c87142500fb04a395b33eccb872e6b92e80bd0b0c664ad209792835f5e6d80'
 PLACEHOLDER='@RUNTIME_NOTICES_SHA256@'
 
 def render(data, notices_sha256):

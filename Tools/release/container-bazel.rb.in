@@ -163,8 +163,10 @@ class Container < Formula
   end
 
   def install
-    resource("signed-payload").fetch
-    libexec.install resource("signed-payload").cached_download => "signed-payload.tar.gz"
+    signed_payload = resource("signed-payload")
+    signed_payload.verify_download_integrity(signed_payload.cached_download)
+    libexec.mkpath
+    cp signed_payload.cached_download, libexec/"signed-payload.tar.gz"
     (libexec/"restore-signed-payload.rb").write(SIGNED_PAYLOAD_RESTORE)
 
     bin.install "bin/container"
