@@ -1673,6 +1673,8 @@ exit 113
                     shutil.rmtree(staged_root)
 
     def test_nested_managed_wrapper_reuses_owner_staged_candidate(self) -> None:
+        # This checks staged identity reuse, not startup speed. Hashing and
+        # signing subprocesses need headroom on a busy hosted runner.
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary_root = Path(temporary_directory)
             package_root = temporary_root / "candidate"
@@ -1695,7 +1697,7 @@ exit 113
                     "CONTAINER_RUNTIME_APP_ROOT": str(temporary_root / "app-root"),
                     "CONTAINER_RUNTIME_MANAGED": "1",
                     "CONTAINER_RUNTIME_RUN_ID": "outer-owner",
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "5",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "60",
                     "CONTAINER_RUNTIME_LOCK_FILE": str(
                         temporary_root / "runtime.lock"
                     ),
@@ -1715,7 +1717,7 @@ exit 113
                     env=environment,
                     capture_output=True,
                     text=True,
-                    timeout=8,
+                    timeout=75,
                 )
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1730,6 +1732,7 @@ exit 113
                     shutil.rmtree(staged_root)
 
     def test_make_command_replaces_inherited_source_candidate(self) -> None:
+        # Keep the success-path budget separate from the short timeout cases.
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary_root = Path(temporary_directory)
             package_root = temporary_root / "candidate"
@@ -1761,7 +1764,7 @@ exit 113
                     "CONTAINER_RUNTIME_APP_ROOT": str(temporary_root / "app-root"),
                     "CONTAINER_RUNTIME_MANAGED": "1",
                     "CONTAINER_RUNTIME_RUN_ID": "make-override",
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "5",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "60",
                     "CONTAINER_RUNTIME_LOCK_FILE": str(
                         temporary_root / "runtime.lock"
                     ),
@@ -1788,7 +1791,7 @@ exit 113
                     env=environment,
                     capture_output=True,
                     text=True,
-                    timeout=8,
+                    timeout=75,
                 )
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
