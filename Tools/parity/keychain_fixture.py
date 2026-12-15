@@ -37,11 +37,20 @@ SERVICE = 'com.apple.container-compose'
 MARKER = 'external-build-secret-parity-ok'  # Public parity value, not a credential.
 
 
+def require_hosted_runner() -> None:
+    if (os.environ.get('GITHUB_ACTIONS') != 'true'
+            or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'
+            or (Path.home() / '.config/container-stack/pause-host-tests').is_file()):
+        print('SKIP: Keychain fixture requires a GitHub-hosted runner without a local pause', file=sys.stderr)
+        raise SystemExit(77)
+
+
 class Security:
     def __init__(self, descriptor: int):
         self.descriptor = descriptor
 
     def __call__(self, *arguments: str) -> str:
+        require_hosted_runner()
         # An orphaned mutation retains this lock until the exact child exits.
         # Never echo arguments, stderr or exceptions that can contain passwords.
         try:
@@ -200,6 +209,7 @@ def main() -> None:
     parser.add_argument('--account', help='Prepare only: public parity account identifier')
     parser.add_argument('--owner', help='Prepare: unique invocation ID; recover: require this ID when supplied')
     args = parser.parse_args()
+    require_hosted_runner()
     def interrupted(signum: int, _frame: object) -> None:
         raise SystemExit(128 + signum)
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
