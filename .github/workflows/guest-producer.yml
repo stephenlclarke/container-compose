@@ -23,6 +23,7 @@ on:
     paths:
       - .github/workflows/guest-producer.yml
       - Tools/release/prepare-guest-release.sh
+      - Tools/release/publish-guest-release.sh
       - Tools/release/validate-oci-image-layout.py
   workflow_dispatch:
     inputs:
@@ -94,6 +95,12 @@ jobs:
             exit 1
           fi
           test "$(GH_TOKEN="$RELEASE_TOKEN" gh api repos/stephenlclarke/containerization --jq .permissions.push)" = true
+          scopes="$(GH_TOKEN="$RELEASE_TOKEN" gh api --include user |
+            awk 'tolower($1) == "x-oauth-scopes:" {sub(/^[^:]+:[[:space:]]*/, ""); gsub(/[[:space:]]/, ""); print}')"
+          if [[ ",$scopes," != *,write:packages,* ]]; then
+            echo 'CONTAINER_FAMILY_RELEASE_TOKEN requires the GitHub Packages write scope.' >&2
+            exit 1
+          fi
           curl -fsS --user "${SONAR_TOKEN}:" \
             'https://sonarcloud.io/api/settings/values?component=stephenlclarke_containerization&keys=sonar.leak.period,sonar.leak.period.type' |
             jq -e '([.settings[] | select(.key == "sonar.leak.period.type") | .value] == ["previous_version"])
@@ -254,6 +261,15 @@ jobs:
       - name: Install registry client
         if: inputs.publish && github.ref == 'refs/heads/main'
         run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Retain the prepared publication checksums
+        if: inputs.publish && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-publication-checksums-${{ github.run_attempt }}
+          path: |
+            guest/SHA256SUMS
+            guest/guest-runtime.json
+          if-no-files-found: error
       - name: Publish and verify immutable guest image and release
         if: inputs.publish && github.ref == 'refs/heads/main'
         env:
