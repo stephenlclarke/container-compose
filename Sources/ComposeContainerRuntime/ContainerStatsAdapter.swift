@@ -51,8 +51,9 @@ public struct ContainerStatsAPIClient: ContainerStatsAPIClienting {
 
     public init(
         list: @escaping List = {
-            try await ContainerClient().list(filters: ContainerListFilters(ids: $0).withoutMachines())
-                .map { ComposeStatsTarget(id: $0.id, status: $0.status.rawValue) }
+            try await ContainerClient().list(
+                filters: ContainerListFilters(ids: $0).withoutMachines(),
+            ).map { ComposeStatsTarget(id: $0.id, status: $0.status.rawValue) }
         },
         stats: @escaping Stats = { try await ContainerClient().stats(id: $0) },
     ) {

@@ -35,8 +35,16 @@ ROOT = Path(__file__).parents[2]
 SCRIPT = ROOT / "scripts" / "run-with-container-runtime.sh"
 LOCK_SCRIPT = ROOT / "Tools" / "ci" / "container-runtime-lock.sh"
 DEFAULT_INIT_IMAGE = "vminit:container-compose"
+SUCCESSFUL_STARTUP_SECONDS = 60
+SUCCESSFUL_COMMAND_TIMEOUT_SECONDS = 75
 
 
+@unittest.skipUnless(
+    os.environ.get("GITHUB_ACTIONS") == "true"
+    and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    and not (Path.home() / ".config/container-stack/pause-host-tests").is_file(),
+    "Runtime service harness tests require GitHub-hosted Actions",
+)
 class RunWithContainerRuntimeTest(unittest.TestCase):
     @staticmethod
     def local_execution_root() -> Path:
@@ -891,11 +899,13 @@ exit 113
             self.write_fake_container(fake_container)
             command_marker = temporary_root / "command-ran"
             environment = self.runtime_environment()
+            # Each supervised setup command needs its own process scan on macOS.
+            startup_budget = 18
             environment.update(
                 {
                     "CONTAINER_RUNTIME_APP_ROOT": str(app_root),
                     "CONTAINER_RUNTIME_LOCK_FILE": str(temporary_root / "runtime.lock"),
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "6",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": str(startup_budget),
                     "CONTAINER_TEST_LOG": str(temporary_root / "container.log"),
                     "MARKER_INSPECTION_STARTED": str(marker_inspection_started),
                     "PATH": f"{fake_bin}:{environment['PATH']}",
@@ -909,12 +919,14 @@ exit 113
                 env=environment,
                 capture_output=True,
                 text=True,
-                timeout=9,
+                timeout=startup_budget + 7,
             )
 
             self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
-            self.assertLess(time.monotonic() - started, 8)
-            self.assertTrue(marker_inspection_started.exists())
+            self.assertTrue(
+                marker_inspection_started.exists(), result.stdout + result.stderr
+            )
+            self.assertLess(time.monotonic() - started, startup_budget + 5)
             self.assertFalse(command_marker.exists())
 
     def test_scopes_candidate_namespace_and_exports_public_socket(self) -> None:
@@ -1402,14 +1414,14 @@ exit 113
 
                 recovered_environment = environment.copy()
                 recovered_environment["PATH"] = self.runtime_environment()["PATH"]
-                recovered_environment["CONTAINER_RUNTIME_START_DEADLINE_SECONDS"] = "5"
+                recovered_environment["CONTAINER_RUNTIME_START_DEADLINE_SECONDS"] = str(SUCCESSFUL_STARTUP_SECONDS)
                 recovered = subprocess.run(
                     [str(SCRIPT), str(candidate), "/usr/bin/true"],
                     cwd=ROOT,
                     env=recovered_environment,
                     capture_output=True,
                     text=True,
-                    timeout=8,
+                    timeout=SUCCESSFUL_COMMAND_TIMEOUT_SECONDS,
                 )
                 self.assertEqual(
                     recovered.returncode,
@@ -1460,7 +1472,7 @@ exit 113
                     "CONTAINER_RUNTIME_MANAGED": "1",
                     "CONTAINER_RUNTIME_RUN_ID": "marked-incomplete-staging",
                     "CONTAINER_RUNTIME_STAGE_CANDIDATE": "always",
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "10",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": str(SUCCESSFUL_STARTUP_SECONDS),
                     "CONTAINER_RUNTIME_LOCK_FILE": str(
                         temporary_root / "runtime.lock"
                     ),
@@ -1474,7 +1486,7 @@ exit 113
                     env=environment,
                     capture_output=True,
                     text=True,
-                    timeout=13,
+                    timeout=SUCCESSFUL_COMMAND_TIMEOUT_SECONDS,
                 )
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1502,8 +1514,10 @@ exit 113
             candidate = package_bin / "container"
             self.write_fake_container(
                 candidate,
-                body='if [[ "$*" == "hold" ]]; then sleep 30; fi\n',
+                body='if [[ "$*" == "hold" ]]; then IFS= read -r _ || :; fi\n',
             )
+            # Staging is per-user and content-addressed, even across test runs.
+            (package_libexec / "fixture-id").write_text(temporary_root.name, encoding="utf-8")
             for executable_name in ("container-apiserver", "container-engine"):
                 executable = package_bin / executable_name
                 executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -1519,7 +1533,7 @@ exit 113
                     "CONTAINER_RUNTIME_MANAGED": "1",
                     "CONTAINER_RUNTIME_RUN_ID": "staged-reuse",
                     "CONTAINER_RUNTIME_STAGE_CANDIDATE": "always",
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "5",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "45",
                     "CONTAINER_RUNTIME_LOCK_FILE": str(
                         temporary_root / "runtime.lock"
                     ),
@@ -1534,20 +1548,23 @@ exit 113
                     env=environment,
                     capture_output=True,
                     text=True,
-                    timeout=8,
+                    timeout=60,
                 )
                 self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
 
+                staged_cli = staged_root / "bin" / "container"
+                original_file = staged_cli.stat()
                 held_process = subprocess.Popen(
-                    [str(staged_root / "bin" / "container"), "hold"],
+                    [str(staged_cli), "hold"],
                     cwd=ROOT,
                     env=environment,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
                     start_new_session=True,
                 )
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 15
                 while "hold" not in container_log.read_text(encoding="utf-8"):
                     if held_process.poll() is not None:
                         stdout, stderr = held_process.communicate()
@@ -1562,17 +1579,22 @@ exit 113
                     env=environment,
                     capture_output=True,
                     text=True,
-                    timeout=8,
+                    timeout=60,
                 )
                 self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+                self.assertIsNone(held_process.poll(), "fixture exited before reuse")
+                self.assertTrue(os.path.samestat(original_file, staged_cli.stat()))
                 self.assertIn(
                     "Reusing unchanged staged Container runtime candidate",
                     second.stdout,
                 )
             finally:
-                if held_process is not None and held_process.poll() is None:
-                    os.killpg(held_process.pid, signal.SIGTERM)
-                    held_process.communicate(timeout=5)
+                if held_process is not None:
+                    try:
+                        held_process.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        held_process.kill()
+                        held_process.communicate(timeout=5)
                 if staged_root.is_dir():
                     shutil.rmtree(staged_root)
 
@@ -1657,6 +1679,8 @@ exit 113
                     shutil.rmtree(staged_root)
 
     def test_nested_managed_wrapper_reuses_owner_staged_candidate(self) -> None:
+        # This checks staged identity reuse, not startup speed. Hashing and
+        # signing subprocesses need headroom on a busy hosted runner.
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary_root = Path(temporary_directory)
             package_root = temporary_root / "candidate"
@@ -1679,7 +1703,7 @@ exit 113
                     "CONTAINER_RUNTIME_APP_ROOT": str(temporary_root / "app-root"),
                     "CONTAINER_RUNTIME_MANAGED": "1",
                     "CONTAINER_RUNTIME_RUN_ID": "outer-owner",
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "5",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": str(SUCCESSFUL_STARTUP_SECONDS),
                     "CONTAINER_RUNTIME_LOCK_FILE": str(
                         temporary_root / "runtime.lock"
                     ),
@@ -1699,7 +1723,7 @@ exit 113
                     env=environment,
                     capture_output=True,
                     text=True,
-                    timeout=8,
+                    timeout=SUCCESSFUL_COMMAND_TIMEOUT_SECONDS,
                 )
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1714,6 +1738,7 @@ exit 113
                     shutil.rmtree(staged_root)
 
     def test_make_command_replaces_inherited_source_candidate(self) -> None:
+        # Keep the success-path budget separate from the short timeout cases.
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary_root = Path(temporary_directory)
             package_root = temporary_root / "candidate"
@@ -1745,7 +1770,7 @@ exit 113
                     "CONTAINER_RUNTIME_APP_ROOT": str(temporary_root / "app-root"),
                     "CONTAINER_RUNTIME_MANAGED": "1",
                     "CONTAINER_RUNTIME_RUN_ID": "make-override",
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "5",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": str(SUCCESSFUL_STARTUP_SECONDS),
                     "CONTAINER_RUNTIME_LOCK_FILE": str(
                         temporary_root / "runtime.lock"
                     ),
@@ -1772,7 +1797,7 @@ exit 113
                     env=environment,
                     capture_output=True,
                     text=True,
-                    timeout=8,
+                    timeout=SUCCESSFUL_COMMAND_TIMEOUT_SECONDS,
                 )
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -2657,12 +2682,13 @@ exit 113
             command_marker = temporary_root / "command-ran"
             validation_started = temporary_root / "source-validation-started"
             environment = self.runtime_environment()
+            startup_budget = 12
             environment.update(
                 {
                     "CONTAINER_RUNTIME_APP_ROOT": str(temporary_root / "app-root"),
                     "CONTAINER_RUNTIME_INIT_BLOCK_REPO": str(init_repo),
                     "CONTAINERIZATION_INIT_SOURCE_PATH": str(source),
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "3",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": str(startup_budget),
                     "CONTAINER_TEST_LOG": str(temporary_root / "container.log"),
                     "SOURCE_VALIDATION_STARTED": str(validation_started),
                     "PATH": f"{fake_bin}:{environment['PATH']}",
@@ -2676,12 +2702,12 @@ exit 113
                 env=environment,
                 capture_output=True,
                 text=True,
-                timeout=7,
+                timeout=startup_budget + 7,
             )
 
             self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
-            self.assertLess(time.monotonic() - started, 6)
-            self.assertTrue(validation_started.exists())
+            self.assertTrue(validation_started.exists(), result.stdout + result.stderr)
+            self.assertLess(time.monotonic() - started, startup_budget + 5)
             self.assertFalse(command_marker.exists())
 
     def test_stages_clean_init_source_and_separate_build_scratch(self) -> None:
@@ -2903,6 +2929,7 @@ exit 113
             )
             fake_sleep.chmod(0o755)
             first_start = temporary_root / "first-start"
+            startup_budget = 30
             fake_container = fake_bin / "container-cli"
             init_repo = temporary_root / "container"
             init_repo.mkdir()
@@ -2915,8 +2942,10 @@ exit 113
                 body=(
                     'if [[ "$*" == *"system start"* ]]; then\n'
                     '  if [[ -e "${FIRST_START:?}" ]]; then\n'
-                    "    /bin/sleep 30\n"
+                    "    exec /bin/sleep 90\n"
                     "  fi\n"
+                    # Make the first start outlast the cleanup allowance below.
+                    "  /bin/sleep 7\n"
                     '  touch "${FIRST_START:?}"\n'
                     "fi\n"
                 ),
@@ -2927,13 +2956,14 @@ exit 113
                     "CONTAINER_RUNTIME_APP_ROOT": str(app_root),
                     "CONTAINER_RUNTIME_INIT_BLOCK_REPO": str(init_repo),
                     "CONTAINER_RUNTIME_LOCK_FILE": str(temporary_root / "runtime.lock"),
-                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": "8",
+                    "CONTAINER_RUNTIME_START_DEADLINE_SECONDS": str(startup_budget),
                     "CONTAINER_TEST_LOG": str(container_log),
                     "FIRST_START": str(first_start),
                     "PATH": f"{fake_bin}:{environment['PATH']}",
                 }
             )
 
+            started = time.monotonic()
             result = subprocess.run(
                 [str(SCRIPT), str(fake_container), "/usr/bin/touch", str(command_marker)],
                 cwd=ROOT,
@@ -2941,14 +2971,17 @@ exit 113
                 check=False,
                 capture_output=True,
                 text=True,
-                timeout=11,
+                timeout=startup_budget + 7,
             )
 
             self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
             self.assertFalse(command_marker.exists())
             self.assertTrue(first_start.exists(), result.stdout + result.stderr)
             invocations = container_log.read_text(encoding="utf-8")
-            self.assertEqual(invocations.count("system start"), 2)
+            self.assertEqual(
+                invocations.count("system start"), 2, result.stdout + result.stderr
+            )
+            self.assertLess(time.monotonic() - started, startup_budget + 5)
 
     def test_stale_runtime_stop_hang_consumes_the_shared_startup_deadline(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

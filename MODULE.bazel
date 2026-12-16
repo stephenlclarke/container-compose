@@ -60,7 +60,6 @@ go_deps.module_override(path = "github.com/containerd/ttrpc", patches = ["//Tool
 go_deps.module_override(path = "github.com/containerd/typeurl/v2", patches = ["//Tools/bazel:licenses/com_github_containerd_typeurl_v2.patch"], patch_strip = 1)
 go_deps.module_override(path = "github.com/docker/docker-credential-helpers", patches = ["//Tools/bazel:licenses/com_github_docker_docker_credential_helpers.patch"], patch_strip = 1)
 go_deps.module_override(path = "github.com/docker/go-connections", patches = ["//Tools/bazel:licenses/com_github_docker_go_connections.patch"], patch_strip = 1)
-go_deps.module_override(path = "github.com/docker/go-units", patches = ["//Tools/bazel:licenses/com_github_docker_go_units.patch"], patch_strip = 1)
 go_deps.module_override(path = "github.com/felixge/httpsnoop", patches = ["//Tools/bazel:licenses/com_github_felixge_httpsnoop.patch"], patch_strip = 1)
 go_deps.module_override(path = "github.com/go-logr/logr", patches = ["//Tools/bazel:licenses/com_github_go_logr_logr.patch"], patch_strip = 1)
 go_deps.module_override(path = "github.com/go-logr/stdr", patches = ["//Tools/bazel:licenses/com_github_go_logr_stdr.patch"], patch_strip = 1)

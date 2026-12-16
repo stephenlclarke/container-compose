@@ -1,3 +1,19 @@
+##===----------------------------------------------------------------------===##
+## Copyright © 2026 container-compose project authors.
+##
+## Licensed under the Apache License, Version 2.0 (the "License");
+## you may not use this file except in compliance with the License.
+## You may obtain a copy of the License at
+##
+##   https://www.apache.org/licenses/LICENSE-2.0
+##
+## Unless required by applicable law or agreed to in writing, software
+## distributed under the License is distributed on an "AS IS" BASIS,
+## WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+## See the License for the specific language governing permissions and
+## limitations under the License.
+##===----------------------------------------------------------------------===##
+
 """Real restoration core with fake Brew/services; only isolated temporary files."""
 import importlib.util
 import json
@@ -114,20 +130,26 @@ class RestorationTests(unittest.TestCase):
                 core=load(CORE,'private_restoration_core')
             args=SimpleNamespace(context=root/'context.json',test_tap='stephenlclarke/container-compose-release-ci-123',ssd_scratch=root/'scratch',retained_root=retained,receipt_output=root/'receipt.json')
             args.context.write_text(json.dumps(context))
-            with patch.dict('sys.modules', {'host_runtime':host, 'service_switch':switch, 'runtime_services':processes}):
-                tx=M.transaction(core,context,args)
             brew=Brew(prefix,context,core,failure)
+            with patch.object(core, 'CommandRunner', return_value=brew), \
+                 patch.dict('sys.modules', {'host_runtime':host, 'service_switch':switch, 'runtime_services':processes}):
+                tx=M.transaction(core,context,args)
             brew.corrupt_backup=corrupt_backup;brew.transaction=tx
             for name in sorted(M.FORMULAE):brew.keg(name,'1.2.3' if name=='container-compose' and same_version else context['runtimeVersion'] if name=='container' and same_version else '0.15.1' if name=='container' else 'old.1')
             before={name:{str(k):core.tree_inventory(k) for k in (prefix/'Cellar'/name).iterdir()} for name in sorted(M.FORMULAE)}
-            tx.runner=brew;tx.service=Services();tx.guard=Guard();tx.lease_factory=lease;tx.cancellation_factory=nullcontext;tx.storage_check=lambda *a:None
+            tx.service=Services();tx.guard=Guard();tx.lease_factory=lease;tx.cancellation_factory=nullcontext;tx.storage_check=lambda *a:None
             with patch.object(M,'signed_binary',return_value=None), patch.object(M,'runtime_product',return_value={'productVersion':'0.0.0','sourceCommit':M.RUNTIME_SOURCE}):
                 if corrupt_backup:
                     with self.assertRaises(core.InstallationError):tx.run()
                     receipt=json.loads(args.receipt_output.read_bytes())
                     self.assertEqual(receipt['status'],'restoration-failed')
                     self.assertFalse(receipt['baselineRestored']);self.assertFalse(receipt['guardAbsent'])
-                    self.assertIsNotNone(tx.guard.owner);return
+                    self.assertIsNotNone(tx.guard.owner)
+                    diagnostic=json.loads(args.receipt_output.with_name('receipt.cleanup-error.json').read_text())
+                    self.assertEqual(diagnostic['scope'],'private-installation-cleanup-diagnostic')
+                    self.assertEqual(diagnostic['exceptionChain'][0]['type'],'InstallationError')
+                    self.assertIn('restoration failed',diagnostic['exceptionChain'][0]['message'])
+                    return
                 if failure is None:receipt=tx.run();self.assertEqual(receipt['status'],'passed-restored')
                 else:
                     with self.assertRaises(core.InstallationError):tx.run()
@@ -136,6 +158,14 @@ class RestorationTests(unittest.TestCase):
             self.assertEqual(before,after);self.assertIsNone(tx.guard.owner)
             self.assertEqual(receipt['beforeInventorySHA256'],receipt['afterInventorySHA256'])
             self.assertFalse(receipt['broadPostInstallStopExecuted'])
+            if failure is None:
+                for name in ['container','container-compose']:
+                    full=args.test_tap+'/'+name
+                    install=next(i for i,c in enumerate(brew.calls) if c[0]=='install' and c[-1]==full)
+                    post=brew.calls.index(('postinstall',full))
+                    test=brew.calls.index(('test',full))
+                    self.assertLess(install,post)
+                    self.assertLess(post,test)
             self.assertTrue(all('--skip-post-install' in call for call in brew.calls if call[0]=='install'))
     def test_corrupted_durable_backup_keeps_guard_and_rejects_success(self):self.exercise(corrupt_backup=True)
     def test_same_runtime_and_compose_versions_restore_exactly(self):self.exercise(same_version=True)

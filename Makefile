@@ -580,8 +580,11 @@ bazel-compose-stable-publish:
 
 bazel-compose-stable-tools-test:
 	$(TOOL_TEST_TEMP_ENV) ruby Tools/release/test_container_bazel_registration.rb
+	$(TOOL_TEST_TEMP_ENV) ruby Tools/release/test_compose_signed_restore.rb
 	$(TOOL_TEST_TEMP_ENV) $(PYTHON) -m unittest discover -s Tools/release -p 'test_compose_homebrew*.py' -q
 	$(TOOL_TEST_TEMP_ENV) $(PYTHON) -m unittest discover -s Tools/release -p 'test_compose_installation_portability.py' -q
+	$(TOOL_TEST_TEMP_ENV) $(PYTHON) -m unittest discover -s Tools/release -p 'test_compose_foreign_registration.py' -q
+	$(TOOL_TEST_TEMP_ENV) $(PYTHON) -m unittest discover -s Tools/release -p 'test_compose_spotlight_registration.py' -q
 	$(TOOL_TEST_TEMP_ENV) $(PYTHON) -m unittest discover -s Tools/release -p 'test_finalize_qualified_compose.py' -q
 	$(TOOL_TEST_TEMP_ENV) $(PYTHON) -m unittest discover -s Tools/release -p 'test_stable_compose_controller.py' -q
 	$(TOOL_TEST_TEMP_ENV) $(PYTHON) -m unittest discover -s Tools/release -p 'test_publish_qualified_compose.py' -q
@@ -1209,6 +1212,7 @@ swift-runtime-test: container-stack-build-if-needed build swift-runtime-test-bui
 		./scripts/run-with-container-runtime.sh "$$container_binary" \
 		env CONTAINER_COMPOSE_RUN_RUNTIME_TESTS=1 COMPOSE_TEST_BINARY="$(COMPOSE_TEST_BINARY)" \
 		PYTHON="$(PYTHON)" SWIFT_TEST_RESULT_LOG="$(SWIFT_RUNTIME_TEST_RESULT_LOG)" SWIFT_TEST_ATTEMPTS=1 \
+		SWIFT_TEST_REQUIRE_EXECUTED=1 SWIFT_TEST_ACCEPT_SIGNAL_13=0 \
 		Tools/ci/run-swift-test.sh $(SWIFT) test $(SWIFT_RESOLVED_FLAGS) --skip-build \
 		--filter "$(SWIFT_RUNTIME_TEST_FILTER)" $(SWIFT_TEST_RUN_FLAGS) $(SWIFT_TEST_FLAGS)
 

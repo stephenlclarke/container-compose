@@ -41,6 +41,8 @@ class ConventionalVersionTests(unittest.TestCase):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.repository = Path(self.temporary_directory.name)
         self.git("init", "-q")
+        self.git("config", "commit.gpgSign", "false")
+        self.git("config", "tag.gpgSign", "false")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.invalid")
         self.commit("chore: create repository")

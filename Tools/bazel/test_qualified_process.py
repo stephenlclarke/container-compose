@@ -89,7 +89,9 @@ class QualifiedProcessTests(unittest.TestCase):
                                                development_bridge=True)
         receipt = json.loads((self.root/'full-suite'/f'{name}.json').read_text())
         self.assertEqual(receipt['status'], 124)
-        log = Path(receipt['log'])
+        log_reference = Path(receipt['log'])
+        self.assertFalse(log_reference.is_absolute())
+        log = self.root / log_reference
         self.assertIn('child-writing', log.read_text())
         size = log.stat().st_size
         time.sleep(.1)

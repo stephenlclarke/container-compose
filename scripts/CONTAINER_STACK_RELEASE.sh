@@ -2742,13 +2742,12 @@ cleanup_release_runtime_parent() {
 }
 
 # Publish a runtime parent path to the caller only after its ownership marker
-# is durable. The command substitution runs this function in a subshell; its
-# EXIT trap can therefore remove the exact mktemp result even if interruption
-# occurs in the otherwise unavoidable directory-before-marker interval.
-create_release_runtime_parent() {
+# is durable. Use an explicit subshell so the EXIT trap retains access to the
+# owned path even if a signal unwinds the call while it is being printed.
+create_release_runtime_parent() (
   local runtime_parent_base="$1"
-  local runtime_parent=""
-  local runtime_parent_published=0
+  runtime_parent=""
+  runtime_parent_published=0
 
   # shellcheck disable=SC2329
   cleanup_incomplete_release_runtime_parent() {
@@ -2787,7 +2786,7 @@ create_release_runtime_parent() {
   # cannot outlive this function and expand locals that have left scope.
   trap '' HUP INT QUIT TERM
   trap - EXIT
-}
+)
 
 # Run the candidate-owned gate in a separately supervised process group so a
 # signal sent only to this helper still reaches the wrapper and every release-
