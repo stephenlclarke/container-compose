@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Exact, locally validated guest candidate for pre-merge diagnostics.
-            SOURCE=366d758822abe4ceaabd51721812d7638e45d0c2
+            SOURCE=fbf058ccdbeb903d09b7fa280c716ed52558b6e6
           fi
           [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           repo=stephenlclarke/containerization
@@ -122,8 +122,18 @@ jobs:
           [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE"
           ./scripts/check-swiftpm-package-identities.sh
-          apt-get update
-          apt-get install -y curl make python3 xz-utils e2fsprogs libarchive-dev libbz2-dev liblzma-dev libssl-dev
+          # Refresh signed indexes before each retry in case a mirror is mid-sync.
+          for attempt in 1 2 3; do
+            if apt-get -o Acquire::http::No-Cache=true update -o APT::Update::Error-Mode=any &&
+              apt-get -o Acquire::http::No-Cache=true install -y --no-install-recommends \
+                curl make python3 xz-utils e2fsprogs libarchive-dev libbz2-dev liblzma-dev libssl-dev; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              exit 1
+            fi
+            sleep "$((attempt * 15))"
+          done
           make coverage-sonar
           make -C vminitd coverage-lcov LIBC=glibc
           # Store checkout-relative LCOV paths so macOS can read the Linux report.
