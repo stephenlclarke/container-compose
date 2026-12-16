@@ -48,7 +48,7 @@ CODEQL_QUERY_SUITE = (
     f"{CODEQL_QUERY_PACK}@{CODEQL_QUERY_PACK_VERSION}:"
     "codeql-suites/go-code-scanning.qls"
 )
-GO_TOOLCHAIN_VERSION = "go1.26.3"
+GO_TOOLCHAIN_VERSION = "go1.27.4"
 GITHUB_CLI_VERSION = "2.96.0"
 CODEQL_CATEGORY = "/language:swift-go"
 CODEQL_SARIF_AUTOMATION_ID = f"{CODEQL_CATEGORY}/"
@@ -216,19 +216,19 @@ BUNDLE_PINS = {
 }
 GO_TOOLCHAIN_PINS = {
     "darwin-amd64": BundlePin(
-        name="go1.26.3.darwin-amd64.tar.gz",
-        sha256="278d580b32e299fe4a9c990fcf2d02acfe538c7e551a6ee18f9c7164573d2c63",
-        url="https://go.dev/dl/go1.26.3.darwin-amd64.tar.gz",
+        name=f"{GO_TOOLCHAIN_VERSION}.darwin-amd64.tar.gz",
+        sha256="2b799377704ef12db39bd254995d5c348c9cc8d86562ca817724390e56c38f43",
+        url=f"https://go.dev/dl/{GO_TOOLCHAIN_VERSION}.darwin-amd64.tar.gz",
     ),
     "darwin-arm64": BundlePin(
-        name="go1.26.3.darwin-arm64.tar.gz",
-        sha256="875cf54a15311eee2c99b9dd67c68c4a49351d489ab622bf2cfd28c8f2078d3c",
-        url="https://go.dev/dl/go1.26.3.darwin-arm64.tar.gz",
+        name=f"{GO_TOOLCHAIN_VERSION}.darwin-arm64.tar.gz",
+        sha256="91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4",
+        url=f"https://go.dev/dl/{GO_TOOLCHAIN_VERSION}.darwin-arm64.tar.gz",
     ),
     "linux-amd64": BundlePin(
-        name="go1.26.3.linux-amd64.tar.gz",
-        sha256="2b2cfc7148493da5e73981bffbf3353af381d5f93e789c82c79aff64962eb556",
-        url="https://go.dev/dl/go1.26.3.linux-amd64.tar.gz",
+        name=f"{GO_TOOLCHAIN_VERSION}.linux-amd64.tar.gz",
+        sha256="7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
+        url=f"https://go.dev/dl/{GO_TOOLCHAIN_VERSION}.linux-amd64.tar.gz",
     ),
 }
 GITHUB_CLI_PINS = {
