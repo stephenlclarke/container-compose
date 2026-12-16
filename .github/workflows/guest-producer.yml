@@ -202,14 +202,17 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE"
           test "$(sysctl -n kern.hv_support)" = 1
-          scratch=$(cd "$RUNNER_TEMP" && pwd -P)
-          [[ "$scratch" == /Volumes/SSD/* ]]
+          scratch=$(cd "$GITHUB_WORKSPACE" && pwd -P)
+          if [[ "$scratch" != /Volumes/SSD/* || ! -w "$scratch" ]]; then
+            printf 'Native checkout is outside the writable SSD workspace: %s\n' "$scratch" >&2
+            exit 1
+          fi
           work=$(mktemp -d "$scratch/guest-integration.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
           export TMPDIR="$work/runtime"
           export CONTAINERIZATION_INTEGRATION_TEMP_ROOT="$TMPDIR"
           export CONTAINERIZATION_INTEGRATION_APP_ROOT="$work/store"
-          export LLVM_PROFILE_FILE="$work/guest-integration-%p.profraw"
+          export LLVM_PROFILE_FILE="$work/guest-integration-%p%c.profraw"
           mkdir -p "$TMPDIR" "$CONTAINERIZATION_INTEGRATION_APP_ROOT"
           swift build --disable-automatic-resolution --scratch-path "$work/build" \
             --enable-code-coverage --jobs 4 --product containerization-integration
