@@ -33,6 +33,7 @@ test "$source" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 authfile="$scratch/registry-auth.json"
+: "${REGISTRY_TOKEN:?expected GitHub Actions package token}"
 token=$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo/vminit:pull" | jq -er .token)
 url="https://ghcr.io/v2/$repo/vminit/manifests/$source"
 head_manifest() {
@@ -46,7 +47,7 @@ status=$(head_manifest "$token")
 case "$status" in
   200) test "$(remote_digest)" = "$digest" ;;
   404)
-    printf '%s' "$GH_TOKEN" | skopeo login --authfile "$authfile" --username stephenlclarke --password-stdin ghcr.io
+    printf '%s' "$REGISTRY_TOKEN" | skopeo login --authfile "$authfile" --username stephenlclarke --password-stdin ghcr.io
     skopeo copy --authfile "$authfile" --all --preserve-digests \
       "oci-archive:$dir/vminit.oci.tar:$image:$source" "docker://$image:$source"
     ;;

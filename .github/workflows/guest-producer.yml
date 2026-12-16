@@ -95,12 +95,6 @@ jobs:
             exit 1
           fi
           test "$(GH_TOKEN="$RELEASE_TOKEN" gh api repos/stephenlclarke/containerization --jq .permissions.push)" = true
-          scopes="$(GH_TOKEN="$RELEASE_TOKEN" gh api --include user |
-            awk 'tolower($1) == "x-oauth-scopes:" {sub(/^[^:]+:[[:space:]]*/, ""); gsub(/[[:space:]]/, ""); print}')"
-          if [[ ",$scopes," != *,write:packages,* ]]; then
-            echo 'CONTAINER_FAMILY_RELEASE_TOKEN requires the GitHub Packages write scope.' >&2
-            exit 1
-          fi
           curl -fsS --user "${SONAR_TOKEN}:" \
             'https://sonarcloud.io/api/settings/values?component=stephenlclarke_containerization&keys=sonar.leak.period,sonar.leak.period.type' |
             jq -e '([.settings[] | select(.key == "sonar.leak.period.type") | .value] == ["previous_version"])
@@ -225,6 +219,7 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+      packages: write
     env:
       SOURCE: ${{ needs.source.outputs.sha }}
     steps:
@@ -274,6 +269,7 @@ jobs:
         if: inputs.publish && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.CONTAINER_FAMILY_RELEASE_TOKEN }}
+          REGISTRY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           bash Tools/release/publish-guest-release.sh guest "$SOURCE"
