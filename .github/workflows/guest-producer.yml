@@ -172,7 +172,9 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE"
-          make coverage-sonar SWIFT_CONFIGURATION_EXTRA='--skip poolStaysResponsiveWithManyWaiters'
+          # Keep all cases, including the process stress fixture. Its tasks run
+          # concurrently inside the test, without competing test cases.
+          make coverage-sonar SWIFT_CONFIGURATION_EXTRA='--experimental-maximum-parallelization-width 1'
           make containerization
           ./bin/cctl rootfs create --platform-string linux/arm64 --image vminit:container-compose \
             --label org.opencontainers.image.source=https://github.com/stephenlclarke/containerization \
@@ -181,18 +183,6 @@ jobs:
           ./bin/cctl images tag vminit:container-compose "$ref"
           ./bin/cctl images save vminit:container-compose "$ref" -o bin/vminit.oci.tar
           git diff --exit-code
-      - name: Run the process stress test in isolation
-        timeout-minutes: 5
-        shell: bash
-        env:
-          CI: "true"
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: |
-          set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          swift test --skip-build --enable-code-coverage --disable-automatic-resolution \
-            --filter poolStaysResponsiveWithManyWaiters 2>&1 | tee "$RUNNER_TEMP/guest-process-stress.log"
-          grep -E 'Test poolStaysResponsiveWithManyWaiters\(\) passed' "$RUNNER_TEMP/guest-process-stress.log"
       - name: Analyze the guest source
         if: inputs.publish
         uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
