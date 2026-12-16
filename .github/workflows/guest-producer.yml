@@ -178,9 +178,83 @@ jobs:
             linux-coverage-source.txt
           if-no-files-found: error
 
+  integration:
+    name: Test live guest copy and lifecycle on macOS
+    if: github.event_name == 'workflow_dispatch'
+    needs: [source, linux]
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6
+        with:
+          repository: stephenlclarke/containerization
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: guest-rootfs
+          path: bin
+      - name: Run instrumented native integration tests
+        shell: bash
+        env:
+          SOURCE: ${{ needs.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(sysctl -n kern.hv_support)" = 1
+          scratch=/Volumes/SSD/cf/github-actions/container-compose-release-runner-work
+          if [[ ! -d "$scratch" || ! -w "$scratch" ]]; then
+            printf 'Native runner lacks its writable SSD directory: %s\n' "$scratch" >&2
+            exit 1
+          fi
+          work=$(mktemp -d "$scratch/guest-integration.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          # Swift builds and APFS clones should both stay on the SSD.
+          git worktree add --detach "$work/source" "$SOURCE"
+          trap 'git -C "$GITHUB_WORKSPACE" worktree remove --force "$work/source"; rm -rf -- "$work"' EXIT
+          cp bin/initfs.ext4 "$work/source/bin-initfs.ext4"
+          cd "$work/source"
+          export TMPDIR="$work/runtime"
+          export CONTAINERIZATION_INTEGRATION_TEMP_ROOT="$TMPDIR"
+          export CONTAINERIZATION_INTEGRATION_APP_ROOT="$work/store"
+          export LLVM_PROFILE_FILE="$work/guest-integration-%p%c.profraw"
+          mkdir -p "$TMPDIR" "$CONTAINERIZATION_INTEGRATION_APP_ROOT"
+          swift build --disable-automatic-resolution --scratch-path "$work/build" \
+            --enable-code-coverage --jobs 4 --product containerization-integration
+          binary="$work/build/debug/containerization-integration"
+          codesign --force --sign - --timestamp=none --entitlements=signing/vz.entitlements "$binary"
+          make fetch-default-kernel
+          "$binary" --kernel bin/vmlinux-arm64 --initfs bin-initfs.ext4 \
+            --max-concurrency 2 --filter 'container copy,pod root process,pod stop container,pod exec in container,pod list containers,pod concurrent containers,pod single file,process delete,sequential execs,unix socket into guest'
+          xcrun llvm-profdata merge -sparse "$work/"guest-integration-*.profraw -o "$work/integration.profdata"
+          xcrun llvm-cov export --format=lcov --ignore-filename-regex='/build/|[.]pb[.]swift|[.]grpc[.]swift' --instr-profile="$work/integration.profdata" "$binary" > "$work/raw.lcov"
+          python3 - "$work/raw.lcov" <<'PYTHON'
+          import sys
+          from pathlib import Path
+
+          root = Path.cwd().resolve().as_posix() + "/"
+          report = Path(sys.argv[1]).read_text(encoding="utf-8")
+          if f"SF:{root}Sources/Containerization/LinuxContainer.swift" not in report:
+              raise SystemExit("native integration report is missing the Containerization library")
+          Path("native-integration.lcov").write_text(report.replace(f"SF:{root}", "SF:"), encoding="utf-8")
+          PYTHON
+          printf '%s\n' "$SOURCE" > native-coverage-source.txt
+          mv native-integration.lcov native-coverage-source.txt "$GITHUB_WORKSPACE/"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-native-coverage
+          path: |
+            native-integration.lcov
+            native-coverage-source.txt
+          if-no-files-found: error
+
   macos:
     name: Test guest source on macOS
-    needs: [source, linux]
+    needs: [source, linux, integration]
+    if: >-
+      always() && !cancelled() && needs.source.result == 'success' &&
+      needs.linux.result == 'success' &&
+      (needs.integration.result == 'success' || github.event_name == 'pull_request')
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -209,7 +283,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE"
           # Keep all cases, including the process stress fixture. Its tasks run
           # concurrently inside the test, without competing test cases.
-          make coverage-sonar SWIFT_CONFIGURATION_EXTRA='--experimental-maximum-parallelization-width 1'
+          make coverage-sonar SWIFT_CONFIGURATION_EXTRA='--experimental-maximum-parallelization-width 1 -Xcc -fprofile-instr-generate -Xcc -fcoverage-mapping'
           make containerization
           ./bin/cctl rootfs create --platform-string linux/arm64 --image vminit:container-compose \
             --label org.opencontainers.image.source=https://github.com/stephenlclarke/containerization \
@@ -218,14 +292,23 @@ jobs:
           ./bin/cctl images tag vminit:container-compose "$ref"
           ./bin/cctl images save vminit:container-compose "$ref" -o bin/vminit.oci.tar
           git diff --exit-code
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: guest-native-coverage
+          path: bin/coverage
       - name: Combine Linux and macOS coverage
         env:
           SOURCE: ${{ needs.source.outputs.sha }}
         run: |
           set -euo pipefail
           test "$(cat bin/coverage/linux-coverage-source.txt)" = "$SOURCE"
-          python3 Tools/coverage/lcov-to-sonarqube-generic.py coverage.lcov coverage.xml \
-            bin/coverage/linux-host.lcov bin/coverage/linux-guest.lcov
+          reports=(bin/coverage/linux-host.lcov bin/coverage/linux-guest.lcov)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$(cat bin/coverage/native-coverage-source.txt)" = "$SOURCE"
+            reports+=(bin/coverage/native-integration.lcov)
+          fi
+          python3 Tools/coverage/lcov-to-sonarqube-generic.py coverage.lcov coverage.xml "${reports[@]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: guest-combined-coverage
