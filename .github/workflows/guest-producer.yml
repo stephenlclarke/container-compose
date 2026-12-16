@@ -123,7 +123,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE"
           ./scripts/check-swiftpm-package-identities.sh
           apt-get update
-          apt-get install -y curl make xz-utils e2fsprogs libarchive-dev libbz2-dev liblzma-dev libssl-dev
+          apt-get install -y curl make python3 xz-utils e2fsprogs libarchive-dev libbz2-dev liblzma-dev libssl-dev
           make coverage-sonar
           make -C vminitd coverage-lcov LIBC=glibc
           # Store checkout-relative LCOV paths so macOS can read the Linux report.
