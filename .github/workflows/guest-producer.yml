@@ -202,7 +202,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE"
           test "$(sysctl -n kern.hv_support)" = 1
-          work=$(mktemp -d /Volumes/SSD/guest-integration.XXXXXXXX)
+          scratch=$(cd "$RUNNER_TEMP" && pwd -P)
+          [[ "$scratch" == /Volumes/SSD/* ]]
+          work=$(mktemp -d "$scratch/guest-integration.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
           export TMPDIR="$work/runtime"
           export CONTAINERIZATION_INTEGRATION_TEMP_ROOT="$TMPDIR"
