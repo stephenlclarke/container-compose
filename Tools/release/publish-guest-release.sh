@@ -33,6 +33,7 @@ test "$source" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 authfile="$scratch/registry-auth.json"
+: "${REGISTRY_TOKEN:?expected GitHub Actions package token}"
 token=$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo/vminit:pull" | jq -er .token)
 url="https://ghcr.io/v2/$repo/vminit/manifests/$source"
 head_manifest() {
@@ -46,7 +47,7 @@ status=$(head_manifest "$token")
 case "$status" in
   200) test "$(remote_digest)" = "$digest" ;;
   404)
-    printf '%s' "$GH_TOKEN" | skopeo login --authfile "$authfile" --username stephenlclarke --password-stdin ghcr.io
+    printf '%s' "$REGISTRY_TOKEN" | skopeo login --authfile "$authfile" --username stephenlclarke --password-stdin ghcr.io
     skopeo copy --authfile "$authfile" --all --preserve-digests \
       "oci-archive:$dir/vminit.oci.tar:$image:$source" "docker://$image:$source"
     ;;
@@ -56,28 +57,58 @@ for _ in 1 2 3 4 5; do
   [[ "$(head_manifest "$token")" == 200 && "$(remote_digest)" == "$digest" ]] && break
   sleep 3
 done
-test "$(remote_digest)" = "$digest"
+[[ "$(head_manifest "$token")" == 200 && "$(remote_digest)" == "$digest" ]]
 
 assets=(initfs.ext4 init.rootfs.tar.gz guest-runtime.json vminit.oci.tar SHA256SUMS)
-if ! gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
-  (
-    cd "$dir"
-    gh release create "$tag" -R "$repo" --target "$source" --draft --prerelease --latest=false \
-      --title "Guest runtime $source" --notes "Exact fork source qualified by the Compose guest producer. See guest-runtime.json for the build receipt." \
-      "${assets[@]}"
-  )
+check_tag() {
+  if gh api "repos/$repo/git/ref/tags/$tag" > "$scratch/tag.json" 2> "$scratch/tag-error"; then
+    jq -e --arg source "$source" '.object.type == "commit" and .object.sha == $source' "$scratch/tag.json" >/dev/null
+  elif [[ "$1" == optional ]] && grep -Fq 'HTTP 404' "$scratch/tag-error"; then
+    return 0
+  else
+    cat "$scratch/tag-error" >&2
+    return 1
+  fi
+}
+read_release() {
+  gh release view "$tag" -R "$repo" --json isDraft,isPrerelease,targetCommitish,assets > "$scratch/release.json"
+  jq -e --arg source "$source" '.isPrerelease and (if .isDraft then .targetCommitish == $source else true end)' \
+    "$scratch/release.json" >/dev/null
+}
+check_tag optional
+if ! read_release 2> "$scratch/release-error"; then
+  if ! grep -Fiq 'release not found' "$scratch/release-error"; then
+    cat "$scratch/release-error" >&2
+    exit 1
+  fi
+  gh release create "$tag" -R "$repo" --target "$source" --draft --prerelease --latest=false \
+    --title "Guest runtime $source" --notes "Exact fork source qualified by the Compose guest producer. See guest-runtime.json for the build receipt."
+  read_release
 fi
-gh release view "$tag" -R "$repo" --json isDraft,isPrerelease,targetCommitish,assets > "$scratch/release.json"
-jq -e '.isPrerelease and ([.assets[].name] | sort) ==
+if jq -e .isDraft "$scratch/release.json" >/dev/null; then
+  for asset in "${assets[@]}"; do
+    if ! jq -e --arg name "$asset" 'any(.assets[]; .name == $name)' "$scratch/release.json" >/dev/null; then
+      gh release upload "$tag" "$dir/$asset" -R "$repo"
+    fi
+  done
+  read_release
+fi
+jq -e '([.assets[].name] | sort) ==
   ["SHA256SUMS", "guest-runtime.json", "init.rootfs.tar.gz", "initfs.ext4", "vminit.oci.tar"]' "$scratch/release.json" >/dev/null
 gh release download "$tag" -R "$repo" --dir "$scratch/download"
-cmp "$dir/SHA256SUMS" "$scratch/download/SHA256SUMS"
+if ! cmp -s "$dir/SHA256SUMS" "$scratch/download/SHA256SUMS"; then
+  echo 'This release already holds a different candidate. Retry the failed job from the original run to reuse its artefacts.' >&2
+  exit 1
+fi
 (
   cd "$scratch/download"
   sha256sum --check --strict "$dir/SHA256SUMS"
 )
 if jq -e .isDraft "$scratch/release.json" >/dev/null; then
-  jq -e --arg source "$source" '.targetCommitish == $source' "$scratch/release.json" >/dev/null
+  check_tag optional
+  test "$source" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
   gh release edit "$tag" -R "$repo" --draft=false --latest=false
 fi
-test "$source" = "$(gh api "repos/$repo/git/ref/tags/$tag" --jq 'select(.object.type == "commit").object.sha')"
+check_tag required
+read_release
+jq -e '.isDraft == false and .isPrerelease' "$scratch/release.json" >/dev/null

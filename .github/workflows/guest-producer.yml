@@ -23,6 +23,7 @@ on:
     paths:
       - .github/workflows/guest-producer.yml
       - Tools/release/prepare-guest-release.sh
+      - Tools/release/publish-guest-release.sh
       - Tools/release/validate-oci-image-layout.py
   workflow_dispatch:
     inputs:
@@ -31,12 +32,16 @@ on:
         required: true
         type: string
       publish:
-        description: Publish after qualification (both repositories must use main)
+        description: Authorize publication after all checks pass (both repositories must use main)
         type: boolean
         default: false
 
 permissions:
   contents: read
+
+env:
+  GH_PROMPT_DISABLED: "1"
+  GIT_TERMINAL_PROMPT: "0"
 
 concurrency:
   group: guest-producer-${{ inputs.source || github.sha }}
@@ -65,7 +70,7 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Exact, locally validated guest candidate for pre-merge diagnostics.
-            SOURCE=d1e556daf88c7746469557b30484ce6c1cbb8c9e
+            SOURCE=fbf058ccdbeb903d09b7fa280c716ed52558b6e6
           fi
           [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           repo=stephenlclarke/containerization
@@ -77,6 +82,23 @@ jobs:
           version=$(gh api "repos/$repo/contents/.swift-version?ref=$SOURCE" -H 'Accept: application/vnd.github.raw+json')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           printf 'sha=%s\nimage=swift:%s-noble\n' "$SOURCE" "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check unattended publication prerequisites
+        if: inputs.publish
+        env:
+          RELEASE_TOKEN: ${{ secrets.CONTAINER_FAMILY_RELEASE_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$RELEASE_TOKEN" || -z "$SONAR_TOKEN" ]]; then
+            echo 'Publication requires CONTAINER_FAMILY_RELEASE_TOKEN and SONAR_TOKEN.' >&2
+            exit 1
+          fi
+          test "$(GH_TOKEN="$RELEASE_TOKEN" gh api repos/stephenlclarke/containerization --jq .permissions.push)" = true
+          curl -fsS --user "${SONAR_TOKEN}:" \
+            'https://sonarcloud.io/api/settings/values?component=stephenlclarke_containerization&keys=sonar.leak.period,sonar.leak.period.type' |
+            jq -e '([.settings[] | select(.key == "sonar.leak.period.type") | .value] == ["previous_version"])
+              and ([.settings[] | select(.key == "sonar.leak.period") | .value] == ["previous_version"])'
 
   linux:
     name: Build and test guest on Linux
@@ -100,9 +122,32 @@ jobs:
           [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE"
           ./scripts/check-swiftpm-package-identities.sh
-          apt-get update
-          apt-get install -y curl make xz-utils e2fsprogs libarchive-dev libbz2-dev liblzma-dev libssl-dev
-          make test
+          # Refresh signed indexes before each retry in case a mirror is mid-sync.
+          for attempt in 1 2 3; do
+            if apt-get -o Acquire::http::No-Cache=true update -o APT::Update::Error-Mode=any &&
+              apt-get -o Acquire::http::No-Cache=true install -y --no-install-recommends \
+                curl make python3 xz-utils e2fsprogs libarchive-dev libbz2-dev liblzma-dev libssl-dev; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              exit 1
+            fi
+            sleep "$((attempt * 15))"
+          done
+          make coverage-sonar
+          make -C vminitd coverage-lcov LIBC=glibc
+          # Store checkout-relative LCOV paths so macOS can read the Linux report.
+          python3 - <<'PYTHON'
+          from pathlib import Path
+
+          root = Path.cwd().resolve().as_posix() + "/"
+          for source, name in [("coverage.lcov", "linux-host"), ("vminitd/coverage.lcov", "linux-guest")]:
+              report = Path(source).read_text(encoding="utf-8")
+              if f"SF:{root}" not in report:
+                  raise SystemExit(f"no checkout paths found in {source}")
+              Path(f"{name}.lcov").write_text(report.replace(f"SF:{root}", "SF:"), encoding="utf-8")
+          PYTHON
+          printf '%s\n' "$SOURCE" > linux-coverage-source.txt
           make -C vminitd linux-sdk
           make -C vminitd MUSL_ARCH=aarch64 BUILD_CONFIGURATION=release
           ./scripts/build-initfs.sh --vminitd vminitd/bin/vminitd --vmexec vminitd/bin/vmexec \
@@ -124,10 +169,92 @@ jobs:
             bin/initfs.ext4
             bin/init.rootfs.tar.gz
           if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-linux-coverage
+          path: |
+            linux-host.lcov
+            linux-guest.lcov
+            linux-coverage-source.txt
+          if-no-files-found: error
+
+  integration:
+    name: Test live guest copy and lifecycle on macOS
+    if: github.event_name == 'workflow_dispatch'
+    needs: [source, linux]
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6
+        with:
+          repository: stephenlclarke/containerization
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: guest-rootfs
+          path: bin
+      - name: Run instrumented native integration tests
+        shell: bash
+        env:
+          SOURCE: ${{ needs.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(sysctl -n kern.hv_support)" = 1
+          scratch=/Volumes/SSD/cf/github-actions/container-compose-release-runner-work
+          if [[ ! -d "$scratch" || ! -w "$scratch" ]]; then
+            printf 'Native runner lacks its writable SSD directory: %s\n' "$scratch" >&2
+            exit 1
+          fi
+          work=$(mktemp -d "$scratch/guest-integration.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          # Swift builds and APFS clones should both stay on the SSD.
+          git worktree add --detach "$work/source" "$SOURCE"
+          trap 'git -C "$GITHUB_WORKSPACE" worktree remove --force "$work/source"; rm -rf -- "$work"' EXIT
+          cp bin/initfs.ext4 "$work/source/bin-initfs.ext4"
+          cd "$work/source"
+          export TMPDIR="$work/runtime"
+          export CONTAINERIZATION_INTEGRATION_TEMP_ROOT="$TMPDIR"
+          export CONTAINERIZATION_INTEGRATION_APP_ROOT="$work/store"
+          export LLVM_PROFILE_FILE="$work/guest-integration-%p%c.profraw"
+          mkdir -p "$TMPDIR" "$CONTAINERIZATION_INTEGRATION_APP_ROOT"
+          swift build --disable-automatic-resolution --scratch-path "$work/build" \
+            --enable-code-coverage --jobs 4 --product containerization-integration
+          binary="$work/build/debug/containerization-integration"
+          codesign --force --sign - --timestamp=none --entitlements=signing/vz.entitlements "$binary"
+          make fetch-default-kernel
+          "$binary" --kernel bin/vmlinux-arm64 --initfs bin-initfs.ext4 \
+            --max-concurrency 2 --filter 'container copy,pod root process,pod stop container,pod exec in container,pod list containers,pod concurrent containers,pod single file,process delete,sequential execs,unix socket into guest'
+          xcrun llvm-profdata merge -sparse "$work/"guest-integration-*.profraw -o "$work/integration.profdata"
+          xcrun llvm-cov export --format=lcov --ignore-filename-regex='/build/|[.]pb[.]swift|[.]grpc[.]swift' --instr-profile="$work/integration.profdata" "$binary" > "$work/raw.lcov"
+          python3 - "$work/raw.lcov" <<'PYTHON'
+          import sys
+          from pathlib import Path
+
+          root = Path.cwd().resolve().as_posix() + "/"
+          report = Path(sys.argv[1]).read_text(encoding="utf-8")
+          if f"SF:{root}Sources/Containerization/LinuxContainer.swift" not in report:
+              raise SystemExit("native integration report is missing the Containerization library")
+          Path("native-integration.lcov").write_text(report.replace(f"SF:{root}", "SF:"), encoding="utf-8")
+          PYTHON
+          printf '%s\n' "$SOURCE" > native-coverage-source.txt
+          mv native-integration.lcov native-coverage-source.txt "$GITHUB_WORKSPACE/"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-native-coverage
+          path: |
+            native-integration.lcov
+            native-coverage-source.txt
+          if-no-files-found: error
 
   macos:
     name: Test guest source on macOS
-    needs: [source, linux]
+    needs: [source, linux, integration]
+    if: >-
+      always() && !cancelled() && needs.source.result == 'success' &&
+      needs.linux.result == 'success' &&
+      (needs.integration.result == 'success' || github.event_name == 'pull_request')
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -141,7 +268,12 @@ jobs:
         with:
           name: guest-rootfs
           path: bin
-      - name: Test and export the exact guest image
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: guest-linux-coverage
+          path: bin/coverage
+      - name: Run guest coverage and export image
+        timeout-minutes: 25
         shell: bash
         env:
           SOURCE: ${{ needs.source.outputs.sha }}
@@ -149,7 +281,9 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE"
-          make coverage-sonar
+          # Keep all cases, including the process stress fixture. Its tasks run
+          # concurrently inside the test, without competing test cases.
+          make coverage-sonar SWIFT_CONFIGURATION_EXTRA='--experimental-maximum-parallelization-width 1 -Xcc -fprofile-instr-generate -Xcc -fcoverage-mapping'
           make containerization
           ./bin/cctl rootfs create --platform-string linux/arm64 --image vminit:container-compose \
             --label org.opencontainers.image.source=https://github.com/stephenlclarke/containerization \
@@ -158,16 +292,35 @@ jobs:
           ./bin/cctl images tag vminit:container-compose "$ref"
           ./bin/cctl images save vminit:container-compose "$ref" -o bin/vminit.oci.tar
           git diff --exit-code
-      - name: Verify SonarCloud policy
-        if: inputs.publish
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: guest-native-coverage
+          path: bin/coverage
+      - name: Combine Linux and macOS coverage
         env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SOURCE: ${{ needs.source.outputs.sha }}
         run: |
           set -euo pipefail
-          curl -fsS --user "${SONAR_TOKEN}:" \
-            'https://sonarcloud.io/api/settings/values?component=stephenlclarke_containerization&keys=sonar.leak.period,sonar.leak.period.type' |
-            jq -e '([.settings[] | select(.key == "sonar.leak.period.type") | .value] == ["previous_version"])
-              and ([.settings[] | select(.key == "sonar.leak.period") | .value] == ["previous_version"])'
+          test "$(cat bin/coverage/linux-coverage-source.txt)" = "$SOURCE"
+          reports=(bin/coverage/linux-host.lcov bin/coverage/linux-guest.lcov)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$(cat bin/coverage/native-coverage-source.txt)" = "$SOURCE"
+            reports+=(bin/coverage/native-integration.lcov)
+          fi
+          python3 Tools/coverage/lcov-to-sonarqube-generic.py coverage.lcov coverage.xml "${reports[@]}"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-combined-coverage
+          path: |
+            coverage.xml
+            coverage.lcov
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-oci
+          path: bin/vminit.oci.tar
+          if-no-files-found: error
       - name: Analyze the guest source
         if: inputs.publish
         uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
@@ -192,11 +345,6 @@ jobs:
           curl -fsS --user "${SONAR_TOKEN}:" \
             'https://sonarcloud.io/api/hotspots/search?projectKey=stephenlclarke_containerization&branch=main&status=TO_REVIEW&ps=1' |
             jq -e '.paging.total == 0'
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: guest-oci
-          path: bin/vminit.oci.tar
-          if-no-files-found: error
 
   verify:
     name: Verify guest archive
@@ -207,6 +355,7 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+      packages: write
     env:
       SOURCE: ${{ needs.source.outputs.sha }}
     steps:
@@ -243,10 +392,20 @@ jobs:
       - name: Install registry client
         if: inputs.publish && github.ref == 'refs/heads/main'
         run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Retain the prepared publication checksums
+        if: inputs.publish && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-publication-checksums-${{ github.run_attempt }}
+          path: |
+            guest/SHA256SUMS
+            guest/guest-runtime.json
+          if-no-files-found: error
       - name: Publish and verify immutable guest image and release
         if: inputs.publish && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.CONTAINER_FAMILY_RELEASE_TOKEN }}
+          REGISTRY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           bash Tools/release/publish-guest-release.sh guest "$SOURCE"
