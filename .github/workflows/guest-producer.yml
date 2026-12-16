@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Exact, locally validated guest candidate for pre-merge diagnostics.
-            SOURCE=d1e556daf88c7746469557b30484ce6c1cbb8c9e
+            SOURCE=d9d8b08c143b87a18c6f5581a29465b97868772e
           fi
           [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           repo=stephenlclarke/containerization
