@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Exact, locally validated guest candidate for pre-merge diagnostics.
-            SOURCE=d9d8b08c143b87a18c6f5581a29465b97868772e
+            SOURCE=366d758822abe4ceaabd51721812d7638e45d0c2
           fi
           [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           repo=stephenlclarke/containerization
@@ -124,7 +124,20 @@ jobs:
           ./scripts/check-swiftpm-package-identities.sh
           apt-get update
           apt-get install -y curl make xz-utils e2fsprogs libarchive-dev libbz2-dev liblzma-dev libssl-dev
-          make test
+          make coverage-sonar
+          make -C vminitd coverage-lcov LIBC=glibc
+          # Store checkout-relative LCOV paths so macOS can read the Linux report.
+          python3 - <<'PYTHON'
+          from pathlib import Path
+
+          root = Path.cwd().resolve().as_posix() + "/"
+          for source, name in [("coverage.lcov", "linux-host"), ("vminitd/coverage.lcov", "linux-guest")]:
+              report = Path(source).read_text(encoding="utf-8")
+              if f"SF:{root}" not in report:
+                  raise SystemExit(f"no checkout paths found in {source}")
+              Path(f"{name}.lcov").write_text(report.replace(f"SF:{root}", "SF:"), encoding="utf-8")
+          PYTHON
+          printf '%s\n' "$SOURCE" > linux-coverage-source.txt
           make -C vminitd linux-sdk
           make -C vminitd MUSL_ARCH=aarch64 BUILD_CONFIGURATION=release
           ./scripts/build-initfs.sh --vminitd vminitd/bin/vminitd --vmexec vminitd/bin/vmexec \
@@ -146,6 +159,14 @@ jobs:
             bin/initfs.ext4
             bin/init.rootfs.tar.gz
           if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-linux-coverage
+          path: |
+            linux-host.lcov
+            linux-guest.lcov
+            linux-coverage-source.txt
+          if-no-files-found: error
 
   macos:
     name: Test guest source on macOS
@@ -163,6 +184,10 @@ jobs:
         with:
           name: guest-rootfs
           path: bin
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: guest-linux-coverage
+          path: bin/coverage
       - name: Run guest coverage and export image
         timeout-minutes: 25
         shell: bash
@@ -183,6 +208,26 @@ jobs:
           ./bin/cctl images tag vminit:container-compose "$ref"
           ./bin/cctl images save vminit:container-compose "$ref" -o bin/vminit.oci.tar
           git diff --exit-code
+      - name: Combine Linux and macOS coverage
+        env:
+          SOURCE: ${{ needs.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(cat bin/coverage/linux-coverage-source.txt)" = "$SOURCE"
+          python3 Tools/coverage/lcov-to-sonarqube-generic.py coverage.lcov coverage.xml \
+            bin/coverage/linux-host.lcov bin/coverage/linux-guest.lcov
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-combined-coverage
+          path: |
+            coverage.xml
+            coverage.lcov
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-oci
+          path: bin/vminit.oci.tar
+          if-no-files-found: error
       - name: Analyze the guest source
         if: inputs.publish
         uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
@@ -207,11 +252,6 @@ jobs:
           curl -fsS --user "${SONAR_TOKEN}:" \
             'https://sonarcloud.io/api/hotspots/search?projectKey=stephenlclarke_containerization&branch=main&status=TO_REVIEW&ps=1' |
             jq -e '.paging.total == 0'
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: guest-oci
-          path: bin/vminit.oci.tar
-          if-no-files-found: error
 
   verify:
     name: Verify guest archive
