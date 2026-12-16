@@ -59,7 +59,7 @@ jobs:
           fi
           version=$(gh api "repos/$repo/contents/.swift-version?ref=$SOURCE" -H 'Accept: application/vnd.github.raw+json')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "image=swift:$version-noble" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\nimage=swift:%s-noble\n' "$SOURCE" "$version" >> "$GITHUB_OUTPUT"
 
   linux:
     name: Build and test guest on Linux
@@ -80,6 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE"
           ./scripts/check-swiftpm-package-identities.sh
           apt-get update
@@ -129,6 +130,7 @@ jobs:
           SOURCE: ${{ needs.source.outputs.sha }}
         run: |
           set -euo pipefail
+          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE"
           make coverage-sonar
           make containerization
