@@ -61,6 +61,7 @@ def usage() -> str:
     return ('Usage: Tools/bazel/run.sh build|test|coverage|query|cquery|aquery|info|shutdown [Bazel args]\n'
             '       Tools/bazel/run.sh coverage-report ID [--minimum-percent N] [--inventory=unit|unit-cli] [--config=stock|enhanced]\n'
             '       Tools/bazel/run.sh restore-candidate ID\n'
+            'Native opt-in: --native-container-source=/ABS/CONTAINER --native-layer-locks=/ABS/LOCKS --config=enhanced --config=release\n'
             'All build scratch/cache stays on the enrolled SSD; invocation reports and candidate bytes are retained internally.\n')
 
 
@@ -246,6 +247,19 @@ def run_owned(argv: list[str], log_path: Path, environment: dict[str, str],
             signal.signal(kind, handler)
 
 
+def release_metadata(command: str, arguments: list[str], source: dict, native: dict | None = None) -> list[str]:
+    if '--config=release' not in arguments or command not in {'build', 'test', 'coverage', 'aquery', 'cquery'}:
+        return []
+    result = [f'--define=DEVCONTAINER_COMMIT={source["commit"]}',
+            '--define=DEVCONTAINER_BUILD_LANE=candidate',
+            f'--define=DEVCONTAINER_SOURCE_DIRTY={str(source["dirty"]).lower()}']
+    if native is not None:
+        from artifacts.native_consumer import package_binding
+        result.append('--define=DEVCONTAINER_NATIVE_BINDING=' +
+                      json.dumps(package_binding(native), sort_keys=True, separators=(',', ':')))
+    return result
+
+
 def execute(command: str, arguments: list[str], profile: str, environment: dict[str, str],
             recovery: Path) -> int:
     base = [str(BAZEL), '--nosystem_rc', '--nohome_rc', '--noworkspace_rc',
@@ -262,11 +276,14 @@ def execute(command: str, arguments: list[str], profile: str, environment: dict[
     invocation.mkdir(mode=0o700)
     before = source_snapshot()
     (invocation / 'inputs-before.json').write_text(json.dumps(before, sort_keys=True) + '\n')
+    if "COMPOSE_NATIVE_ADMISSION" in environment:
+        (invocation / 'native-admission.json').write_text(environment["COMPOSE_NATIVE_ADMISSION"] + '\n')
     selected = base + [f'--config={profile}', *arguments]
-    if '--config=release' in arguments and command in {'build', 'test', 'coverage'}:
-        selected += [f'--define=DEVCONTAINER_COMMIT={before["commit"]}',
-                     '--define=DEVCONTAINER_BUILD_LANE=candidate',
-                     f'--define=DEVCONTAINER_SOURCE_DIRTY={str(before["dirty"]).lower()}']
+    native = json.loads(environment["COMPOSE_NATIVE_ADMISSION"]) if "COMPOSE_NATIVE_ADMISSION" in environment else None
+    if native is not None:
+        from artifacts.native_consumer import readmit
+        readmit(ROOT, native, RETAINED / "native-binary-layers", arguments, profile)
+    selected += release_metadata(command, arguments, before, native)
     if command in {'build', 'test', 'coverage'}:
         selected.append(f'--disk_cache={SSD / "cache"}')
     if command in {'test', 'coverage'}:
@@ -280,13 +297,21 @@ def execute(command: str, arguments: list[str], profile: str, environment: dict[
     recovery.write_text(json.dumps({'schema': 1, 'reason': 'in-flight Bazel client',
         'invocation': invocation.name}) + '\n')
     start = time.monotonic()
-    status = run_owned(selected, invocation / 'console.log', environment, recovery)
+    # Admission is launcher-owned evidence, never a Bazel client environment
+    # input. Keep it for post-run verification without copying it into BEP.
+    client_environment = {key: value for key, value in environment.items()
+                          if key != 'COMPOSE_NATIVE_ADMISSION'}
+    status = run_owned(selected, invocation / 'console.log', client_environment, recovery)
     (invocation / 'timing.json').write_text(json.dumps({'seconds': time.monotonic() - start,
         'profile': profile, 'command': command}, sort_keys=True) + '\n')
     validation = 0
     try:
         after = source_snapshot()
         verify(before, after)
+        if "COMPOSE_NATIVE_ADMISSION" in environment:
+            from artifacts.native_consumer import readmit
+            readmit(ROOT, json.loads(environment["COMPOSE_NATIVE_ADMISSION"]),
+                    RETAINED / "native-binary-layers", arguments, profile)
         (invocation / 'inputs-after.json').write_text(json.dumps(after, sort_keys=True) + '\n')
         suite = 'source' if command in {'test', 'coverage'} and any(
             arg in {'//:unit_stock', '//:unit_enhanced', '//:coverage_stock', '//:coverage_enhanced'}
@@ -368,7 +393,19 @@ def main(arguments: list[str]) -> int:
             fail('Inventory selection requires a coverage threshold')
         return subprocess.call([sys.executable, str(ROOT / 'Tools/bazel/coverage_report.py'),
                                 *report_args], cwd=ROOT, env=environment)
-    profile, supplied = validated_args(rest)
+    from artifacts.native_consumer import options as native_options_for
+    native_options, filtered = native_options_for(rest)
+    profile, supplied = validated_args(filtered)
+    if native_options:
+        from artifacts.native_consumer import admit
+        native = admit(ROOT, native_options["--native-container-source"],
+                       native_options["--native-layer-locks"], RETAINED / "native-binary-layers",
+                       supplied, profile)
+        supplied += ["--repo_env=COMPOSE_NATIVE_RESOLVED=" + native["resolved"]]
+        supplied += ["--override_repository=" + name + "=" + path
+                     for name, path in sorted(native["overrides"].items())]
+        environment["COMPOSE_NATIVE_ADMISSION"] = json.dumps(native, sort_keys=True)
+
     package_configs = {'--config=prebuilt-argument-parser', '--config=prebuilt-foundation',
                        '--config=prebuilt-containerization', '--config=prebuilt-engine-api',
                        '--config=prebuilt-container-sdk'}
