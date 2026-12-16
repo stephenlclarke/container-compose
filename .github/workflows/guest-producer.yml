@@ -205,6 +205,7 @@ jobs:
           work=$(mktemp -d /Volumes/SSD/guest-integration.XXXXXXXX)
           trap 'rm -rf -- "$work"' EXIT
           export TMPDIR="$work/runtime"
+          export CONTAINERIZATION_INTEGRATION_TEMP_ROOT="$TMPDIR"
           export CONTAINERIZATION_INTEGRATION_APP_ROOT="$work/store"
           export LLVM_PROFILE_FILE="$work/guest-integration-%p.profraw"
           mkdir -p "$TMPDIR" "$CONTAINERIZATION_INTEGRATION_APP_ROOT"
@@ -214,7 +215,7 @@ jobs:
           codesign --force --sign - --timestamp=none --entitlements=signing/vz.entitlements "$binary"
           make fetch-default-kernel
           "$binary" --kernel bin/vmlinux-arm64 --initfs bin/initfs.ext4 \
-            --max-concurrency 2 --filter 'container copy,pod root process,pod stop container,process delete,sequential execs,unix socket into guest'
+            --max-concurrency 2 --filter 'container copy,pod root process,pod stop container,pod exec in container,pod list containers,pod concurrent containers,pod single file,process delete,sequential execs,unix socket into guest'
           xcrun llvm-profdata merge -sparse "$work/"guest-integration-*.profraw -o "$work/integration.profdata"
           xcrun llvm-cov export --format=lcov --instr-profile="$work/integration.profdata" "$binary" > "$work/raw.lcov"
           python3 - "$work/raw.lcov" <<'PYTHON'
