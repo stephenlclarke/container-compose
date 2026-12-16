@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+dir=${1:?expected artefact directory}
+dir=$(cd "$dir" && pwd)
+source=${2:?expected full guest SHA}
+[[ "$source" =~ ^[a-f0-9]{40}$ ]]
+repo=stephenlclarke/containerization
+image="ghcr.io/$repo/vminit"
+tag="guest-runtime-$source"
+digest=$(jq -er '.image | split("@")[1]' "$dir/guest-runtime.json")
+[[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+test "$source" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
+(cd "$dir" && sha256sum --check --strict SHA256SUMS)
+
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+authfile="$scratch/registry-auth.json"
+token=$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo/vminit:pull" | jq -er .token)
+url="https://ghcr.io/v2/$repo/vminit/manifests/$source"
+head_manifest() {
+  curl --silent --show-error --head --output "$scratch/headers" --write-out '%{http_code}' \
+    -H "Authorization: Bearer $1" -H 'Accept: application/vnd.oci.image.index.v1+json' "$url"
+}
+remote_digest() {
+  awk 'tolower($1) == "docker-content-digest:" {gsub(/\r/, "", $2); print $2}' "$scratch/headers"
+}
+status=$(head_manifest "$token")
+case "$status" in
+  200) test "$(remote_digest)" = "$digest" ;;
+  404)
+    printf '%s' "$GH_TOKEN" | skopeo login --authfile "$authfile" --username stephenlclarke --password-stdin ghcr.io
+    skopeo copy --authfile "$authfile" --all --preserve-digests \
+      "oci-archive:$dir/vminit.oci.tar:$image:$source" "docker://$image:$source"
+    ;;
+  *) printf 'Unexpected registry status %s\n' "$status" >&2; exit 1 ;;
+esac
+for _ in 1 2 3 4 5; do
+  [[ "$(head_manifest "$token")" == 200 && "$(remote_digest)" == "$digest" ]] && break
+  sleep 3
+done
+test "$(remote_digest)" = "$digest"
+
+assets=(initfs.ext4 init.rootfs.tar.gz guest-runtime.json vminit.oci.tar SHA256SUMS)
+if ! gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
+  (
+    cd "$dir"
+    gh release create "$tag" -R "$repo" --target "$source" --draft --prerelease --latest=false \
+      --title "Guest runtime $source" --notes "Exact fork source qualified by the Compose guest producer. See guest-runtime.json for the build receipt." \
+      "${assets[@]}"
+  )
+fi
+gh release view "$tag" -R "$repo" --json isDraft,isPrerelease,targetCommitish,assets > "$scratch/release.json"
+jq -e '.isPrerelease and ([.assets[].name] | sort) ==
+  ["SHA256SUMS", "guest-runtime.json", "init.rootfs.tar.gz", "initfs.ext4", "vminit.oci.tar"]' "$scratch/release.json" >/dev/null
+gh release download "$tag" -R "$repo" --dir "$scratch/download"
+cmp "$dir/SHA256SUMS" "$scratch/download/SHA256SUMS"
+(
+  cd "$scratch/download"
+  sha256sum --check --strict "$dir/SHA256SUMS"
+)
+if jq -e .isDraft "$scratch/release.json" >/dev/null; then
+  jq -e --arg source "$source" '.targetCommitish == $source' "$scratch/release.json" >/dev/null
+  gh release edit "$tag" -R "$repo" --draft=false --latest=false
+fi
+test "$source" = "$(gh api "repos/$repo/git/ref/tags/$tag" --jq 'select(.object.type == "commit").object.sha')"
