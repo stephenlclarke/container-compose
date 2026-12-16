@@ -202,13 +202,18 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE"
           test "$(sysctl -n kern.hv_support)" = 1
-          scratch=$(cd "$GITHUB_WORKSPACE" && pwd -P)
-          if [[ "$scratch" != /Volumes/SSD/* || ! -w "$scratch" ]]; then
-            printf 'Native checkout is outside the writable SSD workspace: %s\n' "$scratch" >&2
+          scratch=/Volumes/SSD/cf/github-actions/container-compose-release-runner-work
+          if [[ ! -d "$scratch" || ! -w "$scratch" ]]; then
+            printf 'Native runner lacks its writable SSD directory: %s\n' "$scratch" >&2
             exit 1
           fi
           work=$(mktemp -d "$scratch/guest-integration.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
+          # Swift builds and APFS clones should both stay on the SSD.
+          git worktree add --detach "$work/source" "$SOURCE"
+          trap 'git -C "$GITHUB_WORKSPACE" worktree remove --force "$work/source"; rm -rf -- "$work"' EXIT
+          cp bin/initfs.ext4 "$work/source/bin-initfs.ext4"
+          cd "$work/source"
           export TMPDIR="$work/runtime"
           export CONTAINERIZATION_INTEGRATION_TEMP_ROOT="$TMPDIR"
           export CONTAINERIZATION_INTEGRATION_APP_ROOT="$work/store"
@@ -219,7 +224,7 @@ jobs:
           binary="$work/build/debug/containerization-integration"
           codesign --force --sign - --timestamp=none --entitlements=signing/vz.entitlements "$binary"
           make fetch-default-kernel
-          "$binary" --kernel bin/vmlinux-arm64 --initfs bin/initfs.ext4 \
+          "$binary" --kernel bin/vmlinux-arm64 --initfs bin-initfs.ext4 \
             --max-concurrency 2 --filter 'container copy,pod root process,pod stop container,pod exec in container,pod list containers,pod concurrent containers,pod single file,process delete,sequential execs,unix socket into guest'
           xcrun llvm-profdata merge -sparse "$work/"guest-integration-*.profraw -o "$work/integration.profdata"
           xcrun llvm-cov export --format=lcov --ignore-filename-regex='/build/|[.]pb[.]swift|[.]grpc[.]swift' --instr-profile="$work/integration.profdata" "$binary" > "$work/raw.lcov"
@@ -234,6 +239,7 @@ jobs:
           Path("native-integration.lcov").write_text(report.replace(f"SF:{root}", "SF:"), encoding="utf-8")
           PYTHON
           printf '%s\n' "$SOURCE" > native-coverage-source.txt
+          mv native-integration.lcov native-coverage-source.txt "$GITHUB_WORKSPACE/"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: guest-native-coverage
