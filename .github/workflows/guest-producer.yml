@@ -1,0 +1,279 @@
+#===----------------------------------------------------------------------===#
+# Copyright © 2026 container-compose project authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#   https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#===----------------------------------------------------------------------===#
+
+
+name: Build verified Containerization guest
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/guest-producer.yml
+      - Tools/release/prepare-guest-release.sh
+      - Tools/release/publish-guest-release.sh
+      - Tools/release/validate-oci-image-layout.py
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Full Containerization commit to build
+        required: true
+        type: string
+      publish:
+        description: Authorize publication after all checks pass (both repositories must use main)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  GH_PROMPT_DISABLED: "1"
+  GIT_TERMINAL_PROMPT: "0"
+
+concurrency:
+  group: guest-producer-${{ inputs.source || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  source:
+    name: Verify guest source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: >-
+      github.repository == 'stephenlclarke/container-compose' &&
+      github.actor == 'stephenlclarke' && github.triggering_actor == 'stephenlclarke' &&
+      (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    outputs:
+      image: ${{ steps.source.outputs.image }}
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Check source identity
+        id: source
+        env:
+          SOURCE: ${{ inputs.source }}
+          PUBLISH: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Exact, locally validated guest candidate for pre-merge diagnostics.
+            SOURCE=d1e556daf88c7746469557b30484ce6c1cbb8c9e
+          fi
+          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          repo=stephenlclarke/containerization
+          test "$SOURCE" = "$(gh api "repos/$repo/commits/$SOURCE" --jq .sha)"
+          if [[ "$PUBLISH" == true ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            test "$SOURCE" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
+          fi
+          version=$(gh api "repos/$repo/contents/.swift-version?ref=$SOURCE" -H 'Accept: application/vnd.github.raw+json')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          printf 'sha=%s\nimage=swift:%s-noble\n' "$SOURCE" "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check unattended publication prerequisites
+        if: inputs.publish
+        env:
+          RELEASE_TOKEN: ${{ secrets.CONTAINER_FAMILY_RELEASE_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$RELEASE_TOKEN" || -z "$SONAR_TOKEN" ]]; then
+            echo 'Publication requires CONTAINER_FAMILY_RELEASE_TOKEN and SONAR_TOKEN.' >&2
+            exit 1
+          fi
+          test "$(GH_TOKEN="$RELEASE_TOKEN" gh api repos/stephenlclarke/containerization --jq .permissions.push)" = true
+          scopes="$(GH_TOKEN="$RELEASE_TOKEN" gh api --include user |
+            awk 'tolower($1) == "x-oauth-scopes:" {sub(/^[^:]+:[[:space:]]*/, ""); gsub(/[[:space:]]/, ""); print}')"
+          if [[ ",$scopes," != *,write:packages,* ]]; then
+            echo 'CONTAINER_FAMILY_RELEASE_TOKEN requires the GitHub Packages write scope.' >&2
+            exit 1
+          fi
+          curl -fsS --user "${SONAR_TOKEN}:" \
+            'https://sonarcloud.io/api/settings/values?component=stephenlclarke_containerization&keys=sonar.leak.period,sonar.leak.period.type' |
+            jq -e '([.settings[] | select(.key == "sonar.leak.period.type") | .value] == ["previous_version"])
+              and ([.settings[] | select(.key == "sonar.leak.period") | .value] == ["previous_version"])'
+
+  linux:
+    name: Build and test guest on Linux
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container: ${{ needs.source.outputs.image }}
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6
+        with:
+          repository: stephenlclarke/containerization
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - name: Build and test exact source
+        shell: bash
+        env:
+          SOURCE: ${{ needs.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          ./scripts/check-swiftpm-package-identities.sh
+          apt-get update
+          apt-get install -y curl make xz-utils e2fsprogs libarchive-dev libbz2-dev liblzma-dev libssl-dev
+          make test
+          make -C vminitd linux-sdk
+          make -C vminitd MUSL_ARCH=aarch64 BUILD_CONFIGURATION=release
+          ./scripts/build-initfs.sh --vminitd vminitd/bin/vminitd --vmexec vminitd/bin/vmexec \
+            --ext4 bin/initfs.ext4 --tar bin/init.rootfs.tar.gz
+          e2fsck -fn bin/initfs.ext4
+          for name in vminitd vmexec; do
+            tar -xzOf bin/init.rootfs.tar.gz "./sbin/$name" | cmp "vminitd/bin/$name" -
+          done
+          tar -tzf bin/init.rootfs.tar.gz > rootfs-members.txt
+          if grep -Fxq './sbin/runc' rootfs-members.txt; then
+            echo 'Default guest contains runc' >&2
+            exit 1
+          fi
+          git diff --exit-code
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-rootfs
+          path: |
+            bin/initfs.ext4
+            bin/init.rootfs.tar.gz
+          if-no-files-found: error
+
+  macos:
+    name: Test guest source on macOS
+    needs: [source, linux]
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6
+        with:
+          repository: stephenlclarke/containerization
+          ref: ${{ needs.source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: guest-rootfs
+          path: bin
+      - name: Test and export the exact guest image
+        shell: bash
+        env:
+          SOURCE: ${{ needs.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          make coverage-sonar
+          make containerization
+          ./bin/cctl rootfs create --platform-string linux/arm64 --image vminit:container-compose \
+            --label org.opencontainers.image.source=https://github.com/stephenlclarke/containerization \
+            --label "org.opencontainers.image.revision=$SOURCE" bin/init.rootfs.tar.gz
+          ref="ghcr.io/stephenlclarke/containerization/vminit:$SOURCE"
+          ./bin/cctl images tag vminit:container-compose "$ref"
+          ./bin/cctl images save vminit:container-compose "$ref" -o bin/vminit.oci.tar
+          git diff --exit-code
+      - name: Analyze the guest source
+        if: inputs.publish
+        uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SOURCE: ${{ needs.source.outputs.sha }}
+        with:
+          args: >
+            -Dsonar.projectVersion=${{ env.SOURCE }}
+            -Dsonar.scm.revision=${{ env.SOURCE }}
+            -Dsonar.branch.name=main
+            -Dsonar.qualitygate.wait=true
+      - name: Require clean SonarCloud main
+        if: inputs.publish
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsS --user "${SONAR_TOKEN}:" \
+            'https://sonarcloud.io/api/issues/search?componentKeys=stephenlclarke_containerization&branch=main&resolved=false&ps=1' |
+            jq -e '.total == 0'
+          curl -fsS --user "${SONAR_TOKEN}:" \
+            'https://sonarcloud.io/api/hotspots/search?projectKey=stephenlclarke_containerization&branch=main&status=TO_REVIEW&ps=1' |
+            jq -e '.paging.total == 0'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-oci
+          path: bin/vminit.oci.tar
+          if-no-files-found: error
+
+  verify:
+    name: Verify guest archive
+    needs: [source, linux, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      SOURCE: ${{ needs.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: guest-rootfs
+          path: guest
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: guest-oci
+          path: guest
+      - name: Prepare verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.publish }}" == true ]]; then
+            test "$SOURCE" = "$(gh api repos/stephenlclarke/containerization/commits/main --jq .sha)"
+          fi
+          bash Tools/release/prepare-guest-release.sh guest "$SOURCE" "$GITHUB_RUN_ID"
+      - name: Attest guest manifest
+        if: inputs.publish && github.ref == 'refs/heads/main'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: guest/guest-runtime.json
+      - name: Attest guest archive
+        if: inputs.publish && github.ref == 'refs/heads/main'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: guest/vminit.oci.tar
+      - name: Install registry client
+        if: inputs.publish && github.ref == 'refs/heads/main'
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Retain the prepared publication checksums
+        if: inputs.publish && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: guest-publication-checksums-${{ github.run_attempt }}
+          path: |
+            guest/SHA256SUMS
+            guest/guest-runtime.json
+          if-no-files-found: error
+      - name: Publish and verify immutable guest image and release
+        if: inputs.publish && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.CONTAINER_FAMILY_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash Tools/release/publish-guest-release.sh guest "$SOURCE"
