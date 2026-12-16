@@ -11,7 +11,7 @@
     },
     {
       "module": "github.com/compose-spec/compose-go/v2",
-      "version": "v2.16.2",
+      "version": "v2.17.0",
       "repo": "com_github_compose_spec_compose_go_v2",
       "notices": [
         "LICENSE",
@@ -45,7 +45,7 @@
     },
     {
       "module": "github.com/docker/cli",
-      "version": "v29.10.0+incompatible",
+      "version": "v29.10.1+incompatible",
       "repo": "com_github_docker_cli",
       "notices": [
         "LICENSE",
@@ -54,7 +54,7 @@
     },
     {
       "module": "github.com/moby/buildkit",
-      "version": "v0.35.0",
+      "version": "v0.35.1",
       "repo": "com_github_moby_buildkit",
       "notices": [
         "LICENSE"
@@ -171,14 +171,6 @@
       "module": "github.com/docker/go-connections",
       "version": "v0.4.0",
       "repo": "com_github_docker_go_connections",
-      "notices": [
-        "LICENSE"
-      ]
-    },
-    {
-      "module": "github.com/docker/go-units",
-      "version": "v0.5.0",
-      "repo": "com_github_docker_go_units",
       "notices": [
         "LICENSE"
       ]
