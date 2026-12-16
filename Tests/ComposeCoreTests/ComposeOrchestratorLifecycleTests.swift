@@ -3536,9 +3536,9 @@ extension ComposeOrchestratorTests {
             #expect(filter.status == nil)
             let pattern = try #require(filter.labels[ResourceLabelKeys.plugin])
             let regex = try Regex(pattern)
-            #expect(!ResourcePluginValues.machine.contains(regex))
+            #expect(!"machine".contains(regex))
             #expect("".contains(regex))
-            #expect(ResourcePluginValues.cluster.contains(regex))
+            #expect("cluster".contains(regex))
         }
         #expect(filters[2].ids.isEmpty)
         #expect(filters[2].labels.isEmpty)
