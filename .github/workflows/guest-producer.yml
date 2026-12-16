@@ -31,12 +31,16 @@ on:
         required: true
         type: string
       publish:
-        description: Publish after qualification (both repositories must use main)
+        description: Authorize publication after all checks pass (both repositories must use main)
         type: boolean
         default: false
 
 permissions:
   contents: read
+
+env:
+  GH_PROMPT_DISABLED: "1"
+  GIT_TERMINAL_PROMPT: "0"
 
 concurrency:
   group: guest-producer-${{ inputs.source || github.sha }}
@@ -77,6 +81,23 @@ jobs:
           version=$(gh api "repos/$repo/contents/.swift-version?ref=$SOURCE" -H 'Accept: application/vnd.github.raw+json')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           printf 'sha=%s\nimage=swift:%s-noble\n' "$SOURCE" "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check unattended publication prerequisites
+        if: inputs.publish
+        env:
+          RELEASE_TOKEN: ${{ secrets.CONTAINER_FAMILY_RELEASE_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$RELEASE_TOKEN" || -z "$SONAR_TOKEN" ]]; then
+            echo 'Publication requires CONTAINER_FAMILY_RELEASE_TOKEN and SONAR_TOKEN.' >&2
+            exit 1
+          fi
+          test "$(GH_TOKEN="$RELEASE_TOKEN" gh api repos/stephenlclarke/containerization --jq .permissions.push)" = true
+          curl -fsS --user "${SONAR_TOKEN}:" \
+            'https://sonarcloud.io/api/settings/values?component=stephenlclarke_containerization&keys=sonar.leak.period,sonar.leak.period.type' |
+            jq -e '([.settings[] | select(.key == "sonar.leak.period.type") | .value] == ["previous_version"])
+              and ([.settings[] | select(.key == "sonar.leak.period") | .value] == ["previous_version"])'
 
   linux:
     name: Build and test guest on Linux
@@ -158,16 +179,6 @@ jobs:
           ./bin/cctl images tag vminit:container-compose "$ref"
           ./bin/cctl images save vminit:container-compose "$ref" -o bin/vminit.oci.tar
           git diff --exit-code
-      - name: Verify SonarCloud policy
-        if: inputs.publish
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: |
-          set -euo pipefail
-          curl -fsS --user "${SONAR_TOKEN}:" \
-            'https://sonarcloud.io/api/settings/values?component=stephenlclarke_containerization&keys=sonar.leak.period,sonar.leak.period.type' |
-            jq -e '([.settings[] | select(.key == "sonar.leak.period.type") | .value] == ["previous_version"])
-              and ([.settings[] | select(.key == "sonar.leak.period") | .value] == ["previous_version"])'
       - name: Analyze the guest source
         if: inputs.publish
         uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1

@@ -478,6 +478,20 @@ same version, so `brew upgrade container-current container-compose-current`
 recognizes each newer atomic pair even when the new commit SHA sorts below the
 prior SHA.
 
+### Containerization Guest Publication
+
+Dispatch `Build verified Containerization guest` from Compose `main` with the
+full commit SHA of the Containerization fork's `main`. Set `publish=true` to
+authorise the whole run. The workflow checks both source refs and release
+credentials before compiling. It runs Linux and macOS tests, checks the
+SonarCloud quality gate, verifies the image and archive, and publishes those
+verified bytes. It fails if a check or credential is missing. It requires no
+confirmation after dispatch.
+
+Use `publish=false` for a build and archive check without publication. This
+workflow publishes the guest only. The matched host and Compose release have
+their own build and installation checks.
+
 ### Scheduled Stable Releases
 
 **Scheduled Stable Release** runs every Monday at 09:17 UTC. When the Current build has soaked for seven days and `main` contains source newer than the latest semantic tag, it derives the next version from first-parent Conventional Commit history. It ends successfully without allocating the release runner when there is no release-producing commit or the soak is incomplete, so an unready week is not a failed release. Manual dispatch is the general unattended controller: select milestone, maintenance, or security intent; choose `auto`, `--+`, `-+-`, `+--`, or an exact `MAJOR.MINOR.PATCH`; supply the required maintenance/security reason or exceptional milestone soak-override reason. The same exact helper then resumes or completes the release without a terminal prompt. After it dispatches or reuses the candidate-bound Stable Release Gate, it records the exact run ID and exits the self-hosted bootstrap job. A hosted continuation waits for that run, dispatches and waits for the exact package and documentation runs, and verifies the immutable release and tap. The sole release runner is therefore free to execute each downstream gate instead of being occupied by its own waiter.
