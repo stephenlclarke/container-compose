@@ -595,6 +595,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
+      attestations: read
     steps:
       - name: Checkout exact container-compose source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1646,6 +1648,7 @@ jobs:
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
         id: current-init-image
         env:
+          GH_TOKEN: ${{ github.token }}
           CONTAINERIZATION_REF: ${{ steps.stack-refs.outputs.containerization_ref }}
           PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
         shell: bash
@@ -1665,9 +1668,11 @@ jobs:
 
           producer="$(jq -er '.build | split("/")[3:5] | join("/")' "$authority_root/guest-runtime.json")"
           if [[ "$producer" == stephenlclarke/container-compose ]]; then
+            control_sha="$(gh api "repos/$producer/actions/runs/$run_id" --jq .head_sha)"
+            [[ "$control_sha" =~ ^[0-9a-f]{40}$ ]]
             gh attestation verify "$authority_root/vminit.oci.tar" --repo "$producer" \
               --signer-workflow "$producer/.github/workflows/guest-producer.yml" \
-              --source-ref refs/heads/main --deny-self-hosted-runners
+              --source-ref refs/heads/main --source-digest "$control_sha" --deny-self-hosted-runners
           fi
 
           asset="container-vminit-current-${PUBLISH_SHA:0:12}-arm64.oci.tar"
