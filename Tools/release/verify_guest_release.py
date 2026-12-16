@@ -25,6 +25,7 @@ from pathlib import Path
 
 
 REPOSITORY = "stephenlclarke/containerization"
+BUILD_REPOSITORIES = (REPOSITORY, "stephenlclarke/container-compose")
 
 
 def file_digest(path: Path) -> str:
@@ -61,7 +62,8 @@ def verified_manifest_run(directory: Path, ref: str, pins: dict[str, str]) -> st
     ):
         raise ValueError("guest manifest does not identify the exact source and VM image")
     run = re.fullmatch(
-        re.escape(f"https://github.com/{REPOSITORY}/actions/runs/") + r"([1-9][0-9]*)",
+        r"https://github\.com/(?:" + "|".join(map(re.escape, BUILD_REPOSITORIES))
+        + r")/actions/runs/([1-9][0-9]*)",
         manifest["build"],
     )
     if run is None:

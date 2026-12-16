@@ -56,6 +56,11 @@ class GuestReleaseTests(unittest.TestCase):
     def test_returns_producer_run(self) -> None:
         self.assertEqual(verify(self.stack, self.ref, self.root), "123")
 
+    def test_accepts_compose_guest_producer(self) -> None:
+        self.manifest["build"] = "https://github.com/stephenlclarke/container-compose/actions/runs/456"
+        self.write_pins()
+        self.assertEqual(verify(self.stack, self.ref, self.root), "456")
+
     def test_preflight_requires_the_published_reviewed_pair(self) -> None:
         assets = []
         for name in ("guest-runtime.json", "vminit.oci.tar"):

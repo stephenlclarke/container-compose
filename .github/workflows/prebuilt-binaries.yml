@@ -689,14 +689,30 @@ jobs:
             -o "$authority_root/guest-runtime.json"
           run_id="$(python3 Tools/release/verify_guest_release.py Tools/release/stack-refs.json \
             "$containerization_ref" "$authority_root" --preflight-release "$authority_root/release.json")"
-          gh api "repos/$repo/actions/runs/$run_id" | jq -e --arg ref "$containerization_ref" --arg repo "$repo" '
-            .head_sha == $ref and .head_repository.full_name == $repo and .head_branch == "main" and
-            .event == "push" and .path == ".github/workflows/containerization-build.yml" and
-            .status == "completed" and .conclusion == "success"' >/dev/null
-          gh run view "$run_id" --repo "$repo" --json jobs | jq -e '
-            [.jobs[] | select(.conclusion == "success") | .name] |
-            index("containerization / Build guest initfs") != null and
-            index("containerization / Build and Test repo") != null' >/dev/null
+          producer="$(jq -er '.build | split("/")[3:5] | join("/")' "$authority_root/guest-runtime.json")"
+          if [[ "$producer" == stephenlclarke/container-compose ]]; then
+            workflow="$producer/.github/workflows/guest-producer.yml"
+            control_sha="$(gh api "repos/$producer/actions/runs/$run_id" | jq -er --arg repo "$producer" '
+              select(.head_repository.full_name == $repo and .head_branch == "main" and
+              .event == "workflow_dispatch" and .path == ".github/workflows/guest-producer.yml" and
+              .status == "completed" and .conclusion == "success") | .head_sha')"
+            gh run view "$run_id" --repo "$producer" --json jobs | jq -e '
+              [.jobs[] | select(.conclusion == "success") | .name] |
+              index("Verify guest source") != null and index("Build and test guest on Linux") != null and
+              index("Test guest source on macOS") != null and index("Verify guest archive") != null' >/dev/null
+            gh attestation verify "$authority_root/guest-runtime.json" --repo "$producer" \
+              --signer-workflow "$workflow" --source-ref refs/heads/main --source-digest "$control_sha" \
+              --deny-self-hosted-runners
+          else
+            gh api "repos/$repo/actions/runs/$run_id" | jq -e --arg ref "$containerization_ref" --arg repo "$repo" '
+              .head_sha == $ref and .head_repository.full_name == $repo and .head_branch == "main" and
+              .event == "push" and .path == ".github/workflows/containerization-build.yml" and
+              .status == "completed" and .conclusion == "success"' >/dev/null
+            gh run view "$run_id" --repo "$repo" --json jobs | jq -e '
+              [.jobs[] | select(.conclusion == "success") | .name] |
+              index("containerization / Build guest initfs") != null and
+              index("containerization / Build and Test repo") != null' >/dev/null
+          fi
           expected_digest="$(jq -er '.image | split("@")[1]' "$authority_root/guest-runtime.json")"
 
           public_authority=false
@@ -1646,6 +1662,13 @@ jobs:
           done
           run_id="$(python3 Tools/release/verify_guest_release.py \
             Tools/release/stack-refs.json "${CONTAINERIZATION_REF}" "${authority_root}")"
+
+          producer="$(jq -er '.build | split("/")[3:5] | join("/")' "$authority_root/guest-runtime.json")"
+          if [[ "$producer" == stephenlclarke/container-compose ]]; then
+            gh attestation verify "$authority_root/vminit.oci.tar" --repo "$producer" \
+              --signer-workflow "$producer/.github/workflows/guest-producer.yml" \
+              --source-ref refs/heads/main --deny-self-hosted-runners
+          fi
 
           asset="container-vminit-current-${PUBLISH_SHA:0:12}-arm64.oci.tar"
           local_asset="${RUNNER_TEMP}/${asset}"
