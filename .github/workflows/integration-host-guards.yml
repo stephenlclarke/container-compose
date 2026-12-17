@@ -1,0 +1,59 @@
+#===----------------------------------------------------------------------===#
+# Copyright © 2026 container-compose project authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#   https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#===----------------------------------------------------------------------===#
+
+name: Integration host safeguards
+
+on:
+  pull_request:
+    branches: [build/bazel-workflow]
+    paths:
+      - .github/workflows/integration-host-guards.yml
+      - Tools/ci/*runtime*
+      - Tools/ci/run-swift-test.sh
+      - Tools/ci/test_codeql_local.py
+      - Tools/parity/*keychain*
+      - Tools/parity/check-compose-build-external-secret.sh
+      - scripts/run-with-container-runtime.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-guards-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  fixtures:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify hosted context before running fixtures
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e "$HOME/.config/container-stack/pause-host-tests"
+      - name: Check temporary Keychain creation, lookup and restoration
+        run: |
+          python3 Tools/parity/test_keychain_fixture.py
+          bash Tools/parity/check-compose-build-external-secret.sh --keychain-only
+      - name: Check runtime service guards
+        run: |
+          python3 Tools/ci/test_manage_release_gate_runtime.py
+          python3 Tools/ci/test_run_with_container_runtime.py
+      - name: Check the launcher guard without loading a library
+        run: python3 Tools/ci/test_codeql_local.py CodeQLLocalTests.test_native_loader_guard_rejects_macos_settings_before_exec

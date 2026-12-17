@@ -14,25 +14,18 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-import Foundation
+/// A concrete create-time binding, after range expansion and dynamic allocation.
+/// A nil host address preserves the runtime's default rather than selecting IPv4.
+public struct ComposePublishedPortBinding: Codable, Equatable, Sendable {
+    public var hostAddress: String?
+    public var hostPort: UInt16
+    public var containerPort: UInt16
+    public var protocolName: String
 
-/// Runtime defaults shared by typed Compose projections.
-public enum ComposeRuntimeDefaults {
-    public static var shellExecutable: String {
-        ProcessInfo.processInfo.environment["CONTAINER_COMPOSE_SHELL"]
-            ?? ["", "bin", "sh"].joined(separator: "/")
-    }
-
-    public static var workingDirectory: String {
-        ["", ""].joined(separator: "/")
-    }
-
-    public static func shellProcess() -> ComposeProcessConfiguration {
-        ComposeProcessConfiguration(
-            executable: shellExecutable,
-            arguments: [],
-            environment: [],
-            workingDirectory: workingDirectory,
-        )
+    public init(hostAddress: String?, hostPort: UInt16, containerPort: UInt16, protocolName: String) {
+        self.hostAddress = hostAddress
+        self.hostPort = hostPort
+        self.containerPort = containerPort
+        self.protocolName = protocolName
     }
 }

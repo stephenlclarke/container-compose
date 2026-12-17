@@ -1,5 +1,5 @@
 {
-  "originHash" : "6279ef9b1aec754cd7fbec4adccc399f53c1a7cec9b5041c81064e4f78433a5a",
+  "originHash" : "4f828bfdeb0d2c4ff15406ddbc7a9779c08854c278b044ea5fd661c02da6adb6",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/stephenlclarke/container.git",
       "state" : {
-        "revision" : "2e4a04d70d52216391454a5ddfbbd090102f0e09"
+        "revision" : "f86fea2236fab118c0e0c6f8be5eb7672df894e2"
       }
     },
     {
@@ -31,7 +31,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/stephenlclarke/containerization.git",
       "state" : {
-        "revision" : "36797af1669ef061997289407aacdcc26167c479"
+        "revision" : "6db16197bbad8196a78132f86529daa89125aafb"
       }
     },
     {
@@ -210,8 +210,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-log.git",
       "state" : {
-        "revision" : "9c6fb14227f55d8f711ce3847dc2f419fb0ecacb",
-        "version" : "1.15.1"
+        "revision" : "3ffafb9722d5d918c614feb496c8789a3b59d222",
+        "version" : "1.15.0"
       }
     },
     {

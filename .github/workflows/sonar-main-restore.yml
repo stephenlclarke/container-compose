@@ -51,7 +51,7 @@ jobs:
       github.repository == 'stephenlclarke/container-compose' &&
       (github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.conclusion != 'success')
-    runs-on: [self-hosted, macOS, ARM64, container-compose-current]
+    runs-on: macos-26
     timeout-minutes: 190
     steps:
       - name: Resolve restoration authority
@@ -209,7 +209,7 @@ jobs:
             fi
             if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" \
               --jq '.artifacts[] | select(.expired == false) | .name' |
-              grep -Fxq "${artifact_name}"; then
+              grep -Fx "${artifact_name}" >/dev/null; then
               selected_run="${run_id}"
               break
             fi

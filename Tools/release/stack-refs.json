@@ -1,7 +1,7 @@
 {
   "components": {
     "container": {
-      "ref": "2e4a04d70d52216391454a5ddfbbd090102f0e09",
+      "ref": "f86fea2236fab118c0e0c6f8be5eb7672df894e2",
       "repository": "stephenlclarke/container"
     },
     "container-builder-shim": {
@@ -14,7 +14,7 @@
       "repository": "stephenlclarke/container-builder-shim"
     },
     "containerization": {
-      "ref": "36797af1669ef061997289407aacdcc26167c479",
+      "ref": "6db16197bbad8196a78132f86529daa89125aafb",
       "repository": "stephenlclarke/containerization"
     }
   },
