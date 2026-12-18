@@ -29,11 +29,15 @@ Run Docker Compose projects with Apple’s `container` CLI. Install the matched 
 
 ![container help output showing the compose plugin recognised](docs/images/container-help-compose-plugin.png)
 
+<!-- markdownlint-disable MD033 -->
+<a name="project-repositories"></a>
+<!-- markdownlint-enable MD033 -->
+
 ## Documentation
 
 - [Install and upgrade](docs/guides/INSTALL.md)
 - [Build and test](docs/guides/BUILD.md)
-- [Project map and status](docs/project/STATUS.md)
-- [Development and parity notes](docs/project/DEVELOPMENT.md)
+- [Status](docs/project/STATUS.md)
+- [Project repositories, development and parity notes](docs/project/DEVELOPMENT.md)
 - [Container family API docs](https://stephenlclarke.github.io/api/)
 - [License](LICENSE)
