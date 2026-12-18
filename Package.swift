@@ -40,7 +40,7 @@ let containerDependency: Package.Dependency = {
     return enhancedRuntime
         ? .package(
             url: "https://github.com/stephenlclarke/container.git",
-            revision: "2e4a04d70d52216391454a5ddfbbd090102f0e09",
+            revision: "7d9ca18f5de25567428a4e782f3a5333a25208bf",
         )
         : .package(url: "https://github.com/apple/container.git", exact: "1.4.1")
 }()
@@ -54,7 +54,7 @@ let containerizationDependency: Package.Dependency = {
     return enhancedRuntime
         ? .package(
             url: "https://github.com/stephenlclarke/containerization.git",
-            revision: "36797af1669ef061997289407aacdcc26167c479",
+            revision: "f23577d6e18032782dc2b8577b8c8d60a4636dfb",
         )
         : .package(url: "https://github.com/apple/containerization.git", exact: "0.45.0")
 }()
@@ -161,7 +161,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-log.git", from: "1.0.0"),
         .package(
             url: "https://github.com/stephenlclarke/container-engine-api.git",
-            revision: "48e44d74d738ca3d24351ba02c4869be1a3e6998",
+            revision: "8acc11ae2e81fa5adf60bfa1312c905e2fae8e08",
         ),
     ] + runtimeOnlyDependencies,
     targets: [
