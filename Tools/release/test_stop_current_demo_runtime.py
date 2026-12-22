@@ -145,12 +145,19 @@ esac
         waiter = root / "waiter"
         state = root / "loaded"
         bootout_log = root / "bootout.log"
+        stop_ready = root / "stop-ready"
+        release_stop = root / "release-stop"
 
         container.parent.mkdir(parents=True)
         app_root.mkdir(parents=True)
         session.chmod(0o700)
         marker.write_text("container-compose-current-demo-v1\n", encoding="utf-8")
-        container.write_text("#!/usr/bin/env bash\nsleep 0.3\n", encoding="utf-8")
+        container.write_text(
+            '#!/usr/bin/env bash\n'
+            'touch "$STOP_READY"\n'
+            'while [[ ! -f "$RELEASE_STOP" ]]; do sleep 0.01; done\n',
+            encoding="utf-8",
+        )
         container.chmod(0o755)
         state.write_text(
             str(app_root / "apiserver" / "apiserver.plist"), encoding="utf-8"
@@ -188,14 +195,22 @@ fi
                 "CONTAINER_DEMO_LAUNCHCTL": str(launchctl),
                 "CONTAINER_SYSTEM_STOP_WAITER": str(waiter),
                 "SERVICE_STATE": str(state),
+                "STOP_READY": str(stop_ready),
+                "RELEASE_STOP": str(release_stop),
             },
             stderr=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
         )
-        time.sleep(0.1)
-        process.send_signal(signal.SIGTERM)
-        stdout, stderr = process.communicate(timeout=5)
+        try:
+            deadline = time.monotonic() + 5
+            while not stop_ready.is_file() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(stop_ready.is_file(), "demo stop command did not start")
+            process.send_signal(signal.SIGTERM)
+        finally:
+            release_stop.touch()
+            stdout, stderr = process.communicate(timeout=5)
 
         self.assertEqual(process.returncode, 0, stdout + stderr)
         self.assertTrue(bootout_log.is_file())
