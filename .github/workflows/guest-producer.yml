@@ -202,14 +202,11 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE"
           test "$(sysctl -n kern.hv_support)" = 1
-          scratch=/Volumes/SSD/cf/github-actions/container-compose-release-runner-work
-          if [[ ! -d "$scratch" || ! -w "$scratch" ]]; then
-            printf 'Native runner lacks its writable SSD directory: %s\n' "$scratch" >&2
-            exit 1
-          fi
+          scratch=${RUNNER_TEMP:?GitHub Actions did not set RUNNER_TEMP}
+          test -d "$scratch" && test -w "$scratch"
           work=$(mktemp -d "$scratch/guest-integration.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
-          # Swift builds and APFS clones should both stay on the SSD.
+          # Keep the build, VM state and coverage in the runner's job scratch space.
           git worktree add --detach "$work/source" "$SOURCE"
           trap 'git -C "$GITHUB_WORKSPACE" worktree remove --force "$work/source"; rm -rf -- "$work"' EXIT
           cp bin/initfs.ext4 "$work/source/bin-initfs.ext4"
