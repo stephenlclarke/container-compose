@@ -6436,13 +6436,23 @@ retain_stable_gate_authority() {
 released_k8s_documentation_authority() {
   local tag ref remote
   remote="https://github.com/stephenlclarke/container-k8s.git"
-  tag="$(
+  if ! tag="$(
     github_cli api --paginate --slurp \
       'repos/stephenlclarke/container-k8s/releases?per_page=100' \
-      | jq -r '[.[][] | select(.draft == false and .published_at != null)] | sort_by(.published_at) | last | .tag_name // ""'
-  )"
-  if [[ -z "${tag}" ]]; then
-    printf 'container-k8s has no published release for stable documentation\n' >&2
+      | jq -er '
+          def uploaded($name):
+            [.assets[] | select(.name == $name)] |
+            length == 1 and (.[0] | .state == "uploaded" and
+              (.size | type == "number" and . > 0) and
+              ((.digest // "") | test("^sha256:[0-9a-f]{64}$")));
+          [.[][] | select(.draft == false and .published_at != null)] | max_by(.published_at)
+          | select(. != null)
+          | (if .prerelease then "container-k8s-plugin-homebrew-main-release-arm64.tar.gz"
+             else "container-k8s-plugin-release-arm64.tar.gz" end) as $archive
+          | select(uploaded($archive) and uploaded($archive + ".sha256"))
+          | .tag_name | select(test("^[a-zA-Z0-9._-]+$"))'
+  )"; then
+    printf 'Latest published container-k8s release lacks a complete plugin and checksum pair, or metadata is unavailable\n' >&2
     return 1
   fi
   ref="$(
@@ -6451,6 +6461,10 @@ released_k8s_documentation_authority() {
   )"
   if [[ ! "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
     printf 'could not resolve published container-k8s release %s\n' "${tag}" >&2
+    return 1
+  fi
+  if [[ "${tag}" == homebrew-main-* && "${tag##*-}" != "${ref:0:12}" ]]; then
+    printf 'container-k8s release tag %s does not match resolved commit %s\n' "${tag}" "${ref}" >&2
     return 1
   fi
   printf '%s\n%s\n' "${tag}" "${ref}"

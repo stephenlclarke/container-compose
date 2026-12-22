@@ -1,5 +1,5 @@
 {
-  "originHash" : "6279ef9b1aec754cd7fbec4adccc399f53c1a7cec9b5041c81064e4f78433a5a",
+  "originHash" : "2870bf0c685620f3c3eba2385d481f1ba6552470b21910487302f7e1072eccfc",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/stephenlclarke/container.git",
       "state" : {
-        "revision" : "2e4a04d70d52216391454a5ddfbbd090102f0e09"
+        "revision" : "1731f48b6d3985553ff29af14881e0f70c586c39"
       }
     },
     {
@@ -23,7 +23,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/stephenlclarke/container-engine-api.git",
       "state" : {
-        "revision" : "48e44d74d738ca3d24351ba02c4869be1a3e6998"
+        "revision" : "8acc11ae2e81fa5adf60bfa1312c905e2fae8e08"
       }
     },
     {
@@ -31,7 +31,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/stephenlclarke/containerization.git",
       "state" : {
-        "revision" : "36797af1669ef061997289407aacdcc26167c479"
+        "revision" : "f23577d6e18032782dc2b8577b8c8d60a4636dfb"
       }
     },
     {
