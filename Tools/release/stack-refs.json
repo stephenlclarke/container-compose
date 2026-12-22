@@ -2,11 +2,7 @@
   "components": {
     "container": {
       "ref": "1731f48b6d3985553ff29af14881e0f70c586c39",
-      "repository": "stephenlclarke/container",
-      "runtimeRelease": {
-        "tag": "homebrew-main-374-ff53891f0836",
-        "sha256": "eb7eb037f7567aef67e005d34c5c626057a2a0d689ea8d5e54bed776523ce799"
-      }
+      "repository": "stephenlclarke/container"
     },
     "container-builder-shim": {
       "image": {
