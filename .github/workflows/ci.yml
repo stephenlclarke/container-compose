@@ -256,7 +256,9 @@ jobs:
 
       - name: Build normalizer before timed runtime tests
         working-directory: container-compose/Tools/compose-normalizer
-        run: go build -o "${RUNNER_TEMP}/compose-normalizer" .
+        run: |
+          GOWORK=off GOFLAGS=-mod=readonly go build -o "${RUNNER_TEMP}/compose-normalizer" .
+          printf 'CONTAINER_COMPOSE_NORMALIZER=%s\n' "${RUNNER_TEMP}/compose-normalizer" >> "$GITHUB_ENV"
 
       - name: Build and test the stock runtime
         working-directory: container-compose
@@ -463,10 +465,16 @@ jobs:
           swift --version
           xcodebuild -version
 
+      - name: Build the normalizer once for tests and smoke
+        working-directory: container-compose
+        run: |
+          make go-normalizer-build
+          printf 'CONTAINER_COMPOSE_NORMALIZER=%s\n' "$PWD/Tools/compose-normalizer/compose-normalizer" >> "$GITHUB_ENV"
+
       - name: Run quick validation
         if: github.event_name == 'pull_request'
         timeout-minutes: 45
-        run: make test go-normalizer-build cli-smoke-built
+        run: make test cli-smoke-built
         working-directory: container-compose
         env:
           HAWKEYE_AUTO_INSTALL: "1"
@@ -500,7 +508,7 @@ jobs:
           github.ref_type == 'tag' ||
           github.event_name == 'workflow_dispatch'
         timeout-minutes: 10
-        run: make go-normalizer-build cli-smoke-built
+        run: make cli-smoke-built
         working-directory: container-compose
         env:
           HAWKEYE_AUTO_INSTALL: "1"
