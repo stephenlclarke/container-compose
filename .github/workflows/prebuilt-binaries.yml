@@ -666,7 +666,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         working-directory: container-compose
         run: |
-          bash Tools/release/fetch-container-runtime-release.sh \
+          bash ../release-tools/Tools/release/fetch-container-runtime-release.sh \
             Tools/release/stack-refs.json --check-metadata Package.resolved
 
       - name: Require exact Current VM-init authority
