@@ -75,6 +75,33 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.script = SCRIPT.read_text(encoding="utf-8")
 
+    def test_package_refuses_non_hosted_or_non_arm64_runners_before_checkout(self) -> None:
+        workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
+        setup = workflow.split("\n  package:\n", 1)[1].split("- name: Checkout container-compose", 1)[0]
+        self.assertIn("runs-on: macos-26\n", setup)
+        self.assertIn("PACKAGING_ENVIRONMENT: ${{ runner.environment }}", setup)
+        script = textwrap.dedent(setup.split("run: |\n", 1)[1]).strip()
+        for platform, system, arch, accepted in (
+            ("self-hosted", "macOS", "ARM64", False),
+            ("github-hosted", "Linux", "ARM64", False),
+            ("github-hosted", "macOS", "X64", False),
+            ("github-hosted", "macOS", "ARM64", True),
+        ):
+            with self.subTest(platform=platform, system=system, arch=arch), tempfile.TemporaryDirectory() as root:
+                exports = Path(root) / "exports"
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                        env={**os.environ, "PACKAGING_ENVIRONMENT": platform,
+                                             "RUNNER_OS": system, "RUNNER_ARCH": arch,
+                                             "RUNNER_TEMP": root, "GITHUB_ENV": str(exports)})
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                if accepted:
+                    key, value = exports.read_text().strip().split("=", 1)
+                    self.assertEqual(key, "CONTAINER_FAMILY_RETAINED_ROOT")
+                    self.assertEqual(Path(value).parent, Path(root))
+                    self.assertTrue(Path(value).is_dir())
+                else:
+                    self.assertEqual(list(Path(root).iterdir()), [])
+
     def test_existing_stable_tags_resume_without_changing_identity(self) -> None:
         release = self.script[self.script.index("release_current_stack() {") :]
         ordinary = release[release.index('if stable_tag_exists "${version}"') :]
@@ -1948,12 +1975,17 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
         writer = "Tools/release/write-sha256-sidecar.py"
 
         self.assertIn(f'$(PYTHON) {writer} "$(PLUGIN_ARCHIVE)"', makefile)
-        self.assertEqual(
-            workflow.count(
-                f'python3 container-compose/{writer} "${{runtime_local_asset}}"'
-            ),
-            2,
-        )
+        package_step = workflow.split("- name: Fetch matched runtime package", 1)[1].split(
+            "\n      - name:", 1
+        )[0]
+        lanes, shared = package_step.split("          esac", 1)
+        self.assertIn('runtime_asset="container-current-${PUBLISH_SHA:0:12}-arm64.tar.gz"', lanes)
+        self.assertIn('runtime_asset="container-release-arm64.tar.gz"', lanes)
+        destination = shared.index('runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"')
+        fetch = shared.index("fetch-container-runtime-release.sh")
+        sidecar = shared.index(f'python3 container-compose/{writer} "${{runtime_local_asset}}"')
+        self.assertLess(destination, fetch)
+        self.assertLess(fetch, sidecar)
 
     def test_formula_renderer_uses_an_authenticated_published_release(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
@@ -2456,8 +2488,14 @@ github_cli() {{
         self.assertIn("ref: ${{ github.sha }}", fail_fast)
         self.assertIn("name: Require Current stack pins to match fork mains", fail_fast)
         self.assertIn("name: Require exact Current VM-init authority", fail_fast)
-        self.assertIn("run-candidates", fail_fast)
-        self.assertIn("validate-initfs", fail_fast)
+        guest = fail_fast.split("name: Require exact Current VM-init authority", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("GH_TOKEN: ${{ github.token }}", guest)
+        self.assertNotIn("HOMEBREW_TAP_TOKEN", guest)
+        self.assertNotIn("/artifacts", guest)
+        self.assertIn("verify_guest_release.py", guest)
+        self.assertIn("--preflight-release", guest)
+        self.assertIn(".head_sha == $ref", guest)
+        self.assertIn('grep -Fx "$expected_digest"', guest)
         self.assertIn("public_authority=false", fail_fast)
         self.assertIn("anonymous_token", fail_fast)
         self.assertIn(
@@ -2470,10 +2508,6 @@ github_cli() {{
             fail_fast,
         )
         self.assertNotIn("--user", fail_fast)
-        self.assertIn(
-            "no exact, retained initfs artifact exists for Containerization",
-            fail_fast,
-        )
         self.assertIn(
             "for component in container-builder-shim containerization container",
             fail_fast,
@@ -2535,7 +2569,7 @@ github_cli() {{
         self.assertIn("Require the hosted release authority", repair)
         self.assertIn("candidate-bound Stable Release Authority", repair)
         self.assertIn("render-homebrew-stack-formulae.sh", repair)
-        self.assertNotIn("Build matched runtime package", repair)
+        self.assertNotIn("Fetch matched runtime package", repair)
         self.assertNotIn("Publish GitHub release", repair)
         self.assertNotIn("Attest release package", repair)
 
@@ -2589,6 +2623,44 @@ github_cli() {{
             "stable documentation already passed for the exact released inputs",
             self.script,
         )
+
+    def test_k8s_documentation_pin_requires_a_complete_published_package(self) -> None:
+        commit = "a" * 40
+        tag = f"homebrew-main-23-{commit[:12]}"
+        archive = "container-k8s-plugin-homebrew-main-release-arm64.tar.gz"
+        stable = "container-k8s-plugin-release-arm64.tar.gz"
+
+        def asset(name: str) -> dict:
+            return {"name": name, "state": "uploaded", "size": 123, "digest": "sha256:" + "b" * 64}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            historical = {"draft": False, "prerelease": False, "tag_name": "0.1.0",
+                          "published_at": "2026-10-01", "assets": [asset(stable), asset(stable + ".sha256")]}
+            for release_tag, prerelease, assets, valid in (
+                (tag, True, [asset(archive), asset(archive + ".sha256")], True),
+                ("0.2.0", False, historical["assets"], True),
+                (tag, True, [], False),
+                (tag, True, [asset(archive)], False),
+                (tag, True, [asset(archive), {**asset(archive + ".sha256"), "size": 0}], False),
+                (tag, True, [{**asset(archive), "digest": None}, asset(archive + ".sha256")], False),
+                ("homebrew-main-23-" + "c" * 12, True, [asset(archive), asset(archive + ".sha256")], False),
+            ):
+                with self.subTest(tag=release_tag, assets=assets):
+                    latest = {**historical, "tag_name": release_tag, "prerelease": prerelease,
+                              "published_at": "2026-12-02", "assets": assets}
+                    (root / "releases.json").write_text(json.dumps([[latest], [historical]]))
+                    result = self.run_release_function(
+                        root, "released_k8s_documentation_authority",
+                        shell_setup='github_cli() { cat "$ROOT/releases.json"; }\n'
+                        + f"git() {{ printf '%s %s\\n' {commit} refs/tags/{release_tag}; }}",
+                    )
+                    if valid:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.splitlines(), [release_tag, commit])
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, "")
 
     def test_release_helper_recovers_from_an_exact_successful_docc_checkpoint(
         self,
@@ -2853,10 +2925,13 @@ github_cli() {{
             "# The Makefile passes these sibling checkouts"
         )
         materialize = workflow[materialize_start:materialize_end]
-        self.assertIn("run-candidates", materialize)
-        self.assertIn("validate-initfs", materialize)
-        self.assertIn("extract-initfs", materialize)
-        self.assertIn("create-vminit-oci-archive.py", materialize)
+        self.assertIn("releases/download/guest-runtime-${CONTAINERIZATION_REF}", materialize)
+        self.assertIn("verify_guest_release.py", materialize)
+        self.assertNotIn("HOMEBREW_TAP_TOKEN", materialize)
+        self.assertNotIn("/actions/artifacts/", materialize)
+        self.assertNotIn("create-vminit-oci-archive.py", materialize)
+        self.assertIn("vminit.oci.tar", materialize)
+        self.assertIn("--expected-digest", materialize)
         self.assertIn("validate-oci-image-layout.py", materialize)
         self.assertIn("vminit:container-compose", materialize)
         self.assertIn(
@@ -4681,10 +4756,10 @@ formula_digest="sha256:${DIGEST}"
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         certificate_step = workflow[
             workflow.index("- name: Install Developer ID application certificate") :
-            workflow.index("- name: Build matched runtime package")
+            workflow.index("- name: Fetch matched runtime package")
         ]
         signing_steps = workflow[
-            workflow.index("- name: Build matched runtime package") :
+            workflow.index("- name: Fetch matched runtime package") :
             workflow.index("- name: Attest release package")
         ]
 
@@ -4708,8 +4783,10 @@ formula_digest="sha256:${DIGEST}"
             '--sign ${DEVELOPER_ID_APPLICATION_IDENTITY}',
             signing_steps,
         )
-        self.assertEqual(workflow.count("--options runtime"), 4)
-        self.assertEqual(workflow.count("--timestamp"), 4)
+        self.assertIn("fetch-container-runtime-release.sh", signing_steps)
+        self.assertNotIn("make -C container package", signing_steps)
+        self.assertEqual(workflow.count("--options runtime"), 2)
+        self.assertEqual(workflow.count("--timestamp"), 2)
         self.assertEqual(
             signing_steps.count("verify-developer-id-archive.sh"),
             2,

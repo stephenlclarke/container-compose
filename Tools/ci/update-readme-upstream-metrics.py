@@ -31,7 +31,7 @@ from typing import Any, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_README = ROOT / "README.md"
+DEFAULT_README = ROOT / "docs/project/DEVELOPMENT.md"
 BEGIN_MARKER = "<!-- upstream-metrics:start -->"
 END_MARKER = "<!-- upstream-metrics:end -->"
 DISPLAY_ORDER = ("containerization", "container", "container-builder-shim")
