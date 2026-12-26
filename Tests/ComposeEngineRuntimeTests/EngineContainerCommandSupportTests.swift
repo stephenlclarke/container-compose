@@ -24,6 +24,62 @@ import Testing
 @Suite(.serialized)
 struct EngineContainerCommandSupportTests {
     @Test
+    func `detached stock services start through the Engine only after native creation succeeds`() async throws {
+        let fixture = try EngineFixture()
+        defer { fixture.cleanup() }
+        let runner = RecordingRunner()
+        let recorder = RequestRecorder()
+        let server = fixture.server(EngineFixtureResponder(recorder: recorder))
+        try await server.start()
+        do {
+            let provider = EngineRuntimeProvider(
+                socketPath: fixture.socketPath, runner: runner, containerBinary: "/usr/local/bin/container"
+            )
+            let options = ["--name", "app", "--detach", "--label", "\(ComposeRuntimeLabels.oneOff)=false"]
+            let process = ["alpine", "--detach", "--name", "unchanged"]
+            let service = ComposeRuntimeContainerLaunchRequest(
+                command: .run, arguments: options + process, logging: .init(driver: nil, options: [:])
+            )
+
+            runner.responses = [.init(status: 7, stdout: "", stderr: "create failed")]
+            #expect(try await provider.launchContainer(service) == 7)
+            #expect(await recorder.requests.isEmpty)
+            #expect(try await provider.launchContainer(service) == 0)
+            let created = try #require(runner.commands.last)
+            #expect(created.arguments == [
+                "/usr/local/bin/container", "create", "--name", "app", "--label", "\(ComposeRuntimeLabels.oneOff)=false",
+            ] + process)
+            #expect(created.io == .captured(input: nil))
+            let requests = await recorder.requests
+            #expect(requests.map(\.target) == ["/v1.53/containers/app/start"])
+            #expect(requests.first?.method == .post)
+        } catch {
+            try? await server.shutdown()
+            throw error
+        }
+        try await server.shutdown()
+    }
+
+    @Test
+    func `stock one offs and foreground arguments stay with the Apple CLI`() async throws {
+        let runner = RecordingRunner()
+        let provider = EngineRuntimeProvider(
+            socketPath: "/unused", runner: runner, containerBinary: "/usr/local/bin/container"
+        )
+        let service = ["--label", "\(ComposeRuntimeLabels.oneOff)=false"]
+        let oneOff = ["--name", "job", "--detach", "--label", "\(ComposeRuntimeLabels.oneOff)=true", "alpine"] + service
+        let foreground = ["--name", "app", "--env", "--detach"] + service + ["alpine", "--detach"]
+        for arguments in [oneOff, foreground] {
+            #expect(try await provider.launchContainer(.init(
+                command: .run, arguments: arguments, logging: .init(driver: nil, options: [:])
+            )) == 0)
+            #expect(runner.commands.last?.arguments == ["/usr/local/bin/container", "run"] + arguments)
+        }
+        #expect(runner.commands.first?.io == .captured(input: nil))
+        #expect(runner.commands.last?.io == .inherited)
+    }
+
+    @Test
     func `volume initializer allocates an isolated recovery mount`() throws {
         #expect(
             try EngineRuntimeProvider.helperRecoveryMountPath(

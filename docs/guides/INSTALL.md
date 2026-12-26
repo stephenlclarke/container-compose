@@ -77,6 +77,13 @@ It pins tagged `apple/container` and `apple/containerization` releases and sends
 runtime discovery and mutations to the current user's `devcontainer-engine`
 Unix socket. Container creation remains on the stock Apple CLI.
 
+For detached services, Compose uses Apple’s CLI to create each container, then
+asks the Engine to start it. Use a build of the Engine that includes
+[Devcontainer #137](https://github.com/stephenlclarke/devcontainer/pull/137)
+so that services can resolve each other by name on the default project network.
+The Engine updates the generated `/etc/hosts` file at start and restart.
+One-off commands keep their normal CLI behaviour.
+
 ```sh
 cp Package.stock.resolved Package.resolved
 CONTAINER_COMPOSE_BUILD_PROFILE=stock \
