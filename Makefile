@@ -152,6 +152,16 @@ STACK_SOURCE_ROOT ?= $(shell common_dir="$$(git rev-parse --path-format=absolute
 CONTAINER_STACK_REPO ?= $(abspath $(STACK_SOURCE_ROOT)/container)
 CONTAINERIZATION_STACK_REPO ?= $(abspath $(STACK_SOURCE_ROOT)/containerization)
 CONTAINER_ENGINE_API_STACK_REPO ?= $(abspath $(STACK_SOURCE_ROOT)/container-engine-api)
+# Only explicit overlays select a source build. Sibling checkouts are also
+# used for release metadata and must not silently disable the static SDK.
+SDK_OVERLAY_KEYS := $(foreach repo,CONTAINER CONTAINERIZATION CONTAINER_ENGINE_API,\
+	$(foreach field,PATH COMMIT TREE,$(repo)_PACKAGE_$(field)))
+SDK_OVERLAY = $(strip $(foreach key,$(SDK_OVERLAY_KEYS),\
+	$(if $(filter environment command override,$(origin $(key))),$($(key)))))
+COMPOSE_SDK ?= $(if $(and $(filter enhanced,$(CONTAINER_COMPOSE_BUILD_PROFILE)),$(if $(SDK_OVERLAY),,yes)),published,source)
+COMPOSE_SDK_CACHE ?= $(HOME)/Library/Caches/container-compose/sdk
+COMPOSE_SDK_SCRATCH ?= $(CURDIR)/.build/static-sdk
+COMPOSE_SDK_BUILD = "$(PYTHON)" Tools/static-sdk/consume.py --cache "$(COMPOSE_SDK_CACHE)" --swift "$(SWIFT)"
 CONTAINER_PACKAGE_PATH ?= $(if $(wildcard $(CONTAINER_STACK_REPO)/Package.swift),$(CONTAINER_STACK_REPO),)
 CONTAINERIZATION_PACKAGE_PATH ?= $(if $(wildcard $(CONTAINERIZATION_STACK_REPO)/Package.swift),$(CONTAINERIZATION_STACK_REPO),)
 CONTAINER_ENGINE_API_PACKAGE_PATH ?= $(if $(wildcard $(CONTAINER_ENGINE_API_STACK_REPO)/Package.swift),$(CONTAINER_ENGINE_API_STACK_REPO),)
@@ -270,9 +280,9 @@ STACK_GO_CONTRACT = $(shell GOWORK=off "$(PYTHON)" "$(STACK_PIN_TOOL)" contract 
 	--controller "$(STACK_DEADLINE_TOOL)" \
 	--controller-section "$(abspath Makefile)::BEGIN RECOVERABLE STACK CONFIGURATION::END RECOVERABLE STACK CONFIGURATION" \
 	--controller-section "$(abspath Makefile)::BEGIN RECOVERABLE STACK TARGETS::END RECOVERABLE STACK TARGETS")
-STACK_COMPOSE_CONTRACT = $(shell { printf 'swift=%s\ngo=%s\nprofile=%s\n' \
+STACK_COMPOSE_CONTRACT = $(shell { printf 'swift=%s\ngo=%s\nprofile=%s\nsdk=%s\n' \
 	$(call SHELL_QUOTE,$(STACK_SWIFT_CONTRACT)) $(call SHELL_QUOTE,$(STACK_GO_CONTRACT)) \
-	$(call SHELL_QUOTE,$(CONTAINER_COMPOSE_BUILD_PROFILE)); \
+	$(call SHELL_QUOTE,$(CONTAINER_COMPOSE_BUILD_PROFILE)) $(call SHELL_QUOTE,$(COMPOSE_SDK)); \
 	shasum -a 256 config.toml "$(PLUGIN_ICON)" Tools/release/runtime-capabilities.json; \
 	} | shasum -a 256 | awk '{print $$1}')
 # END RECOVERABLE STACK CONFIGURATION
@@ -544,8 +554,8 @@ stack-build: stack-preflight
 	for contract in "$$swift_contract" "$$go_contract"; do \
 		[[ "$$contract" =~ ^[0-9a-f]{64}$$ ]] || { printf 'could not establish an exact build contract\n' >&2; exit 2; }; \
 	done; \
-	compose_contract="$$( { printf 'swift=%s\ngo=%s\nprofile=%s\n' \
-		"$$swift_contract" "$$go_contract" "$(CONTAINER_COMPOSE_BUILD_PROFILE)"; \
+	compose_contract="$$( { printf 'swift=%s\ngo=%s\nprofile=%s\nsdk=%s\n' \
+		"$$swift_contract" "$$go_contract" "$(CONTAINER_COMPOSE_BUILD_PROFILE)" "$(COMPOSE_SDK)"; \
 		shasum -a 256 config.toml "$(PLUGIN_ICON)" Tools/release/runtime-capabilities.json; \
 	} | shasum -a 256 | awk '{print $$1}')"; \
 	operation_id="$$(date -u +%Y%m%dT%H%M%SZ)-$$$$"; \
@@ -801,18 +811,27 @@ stack-compose-build: stack-container-build stack-restore-compose-pin
 		product="$$scratch/retained-product"; \
 		mkdir -p "$$product"; \
 		started=$$SECONDS; \
-		CONTAINER_PACKAGE_PATH="$(CONTAINER_STACK_REPO)" \
-		CONTAINERIZATION_PACKAGE_PATH="$(CONTAINERIZATION_STACK_REPO)" \
-		CONTAINER_ENGINE_API_PACKAGE_PATH="$(CONTAINER_ENGINE_API_STACK_REPO)" \
-		"$(PYTHON)" "$(STACK_DEADLINE_TOOL)" --seconds "$(STACK_BUILD_STAGE_TIMEOUT_SECONDS)" \
-		--timing-log "$(STACK_TIMING_LOG)" --timing-label compose-build -- \
-		"$(STACK_SWIFT)" build --disable-automatic-resolution --scratch-path "$$scratch" -c "$(STACK_CONFIGURATION)" --product compose; \
-		bin_path="$$(CONTAINER_PACKAGE_PATH="$(CONTAINER_STACK_REPO)" \
+		if [[ "$(COMPOSE_SDK)" == published ]] && "$(PYTHON)" Tools/static-sdk/consume.py --matches-stack \
+			"$(CONTAINER_STACK_REPO)" "$(CONTAINERIZATION_STACK_REPO)" "$(CONTAINER_ENGINE_API_STACK_REPO)"; then \
+			bin_path="$$scratch/sdk-product"; \
+			"$(PYTHON)" "$(STACK_DEADLINE_TOOL)" --seconds "$(STACK_BUILD_STAGE_TIMEOUT_SECONDS)" \
+				--timing-log "$(STACK_TIMING_LOG)" --timing-label compose-build -- \
+				"$(PYTHON)" Tools/static-sdk/consume.py --swift "$(STACK_SWIFT)" --cache "$(COMPOSE_SDK_CACHE)" \
+				--scratch "$$scratch/static-sdk" --configuration "$(STACK_CONFIGURATION)" --output "$$bin_path/compose"; \
+		else \
+			CONTAINER_PACKAGE_PATH="$(CONTAINER_STACK_REPO)" \
 			CONTAINERIZATION_PACKAGE_PATH="$(CONTAINERIZATION_STACK_REPO)" \
 			CONTAINER_ENGINE_API_PACKAGE_PATH="$(CONTAINER_ENGINE_API_STACK_REPO)" \
 			"$(PYTHON)" "$(STACK_DEADLINE_TOOL)" --seconds "$(STACK_BUILD_STAGE_TIMEOUT_SECONDS)" \
-			--timing-log "$(STACK_TIMING_LOG)" --timing-label compose-bin-path -- \
-			"$(STACK_SWIFT)" build --scratch-path "$$scratch" -c "$(STACK_CONFIGURATION)" --show-bin-path)"; \
+			--timing-log "$(STACK_TIMING_LOG)" --timing-label compose-build -- \
+			"$(STACK_SWIFT)" build --disable-automatic-resolution --scratch-path "$$scratch" -c "$(STACK_CONFIGURATION)" --product compose; \
+			bin_path="$$(CONTAINER_PACKAGE_PATH="$(CONTAINER_STACK_REPO)" \
+				CONTAINERIZATION_PACKAGE_PATH="$(CONTAINERIZATION_STACK_REPO)" \
+				CONTAINER_ENGINE_API_PACKAGE_PATH="$(CONTAINER_ENGINE_API_STACK_REPO)" \
+				"$(PYTHON)" "$(STACK_DEADLINE_TOOL)" --seconds "$(STACK_BUILD_STAGE_TIMEOUT_SECONDS)" \
+				--timing-log "$(STACK_TIMING_LOG)" --timing-label compose-bin-path -- \
+				"$(STACK_SWIFT)" build --scratch-path "$$scratch" -c "$(STACK_CONFIGURATION)" --show-bin-path)"; \
+		fi; \
 		cd Tools/compose-normalizer; \
 		GOWORK=off $(GO_RELEASE_ENV) "$(PYTHON)" "$(STACK_DEADLINE_TOOL)" --seconds "$(STACK_BUILD_STAGE_TIMEOUT_SECONDS)" \
 			--timing-log "$(STACK_TIMING_LOG)" --timing-label compose-normalizer-build -- \
@@ -929,7 +948,13 @@ resolve:
 		$(SWIFT) package resolve
 
 build:
-	@if [[ -n "$(CONTAINER_PACKAGE_PATH)$(CONTAINERIZATION_PACKAGE_PATH)" ]]; then \
+	@if [[ "$(COMPOSE_SDK)" == published ]]; then \
+		[[ "$(CONTAINER_COMPOSE_BUILD_PROFILE)" == enhanced && -z "$(SDK_OVERLAY)" ]] || { echo "Static SDK requires enhanced pinned dependencies" >&2; exit 2; }; \
+		$(COMPOSE_SDK_BUILD) --scratch "$(COMPOSE_SDK_SCRATCH)" --configuration debug --output ".build/debug/compose"; \
+		exit 0; \
+	fi; \
+	[[ "$(COMPOSE_SDK)" == source ]] || { echo "COMPOSE_SDK must be published or source" >&2; exit 2; }; \
+	if [[ -n "$(CONTAINER_PACKAGE_PATH)$(CONTAINERIZATION_PACKAGE_PATH)" ]]; then \
 		$(PARITY_ENV) $(PYTHON) Tools/ci/run-with-local-swift-stack.py \
 			--swift "$(SWIFT)" \
 			--retain-edits \
@@ -941,7 +966,13 @@ build:
 	fi
 
 build-release:
-	@if [[ -n "$(CONTAINER_PACKAGE_PATH)$(CONTAINERIZATION_PACKAGE_PATH)" ]]; then \
+	@if [[ "$(COMPOSE_SDK)" == published ]]; then \
+		[[ "$(CONTAINER_COMPOSE_BUILD_PROFILE)" == enhanced && -z "$(SDK_OVERLAY)" ]] || { echo "Static SDK requires enhanced pinned dependencies" >&2; exit 2; }; \
+		$(COMPOSE_SDK_BUILD) --scratch "$(COMPOSE_SDK_SCRATCH)" --configuration release --output ".build/release/compose" $(SWIFT_RELEASE_FLAGS); \
+		exit 0; \
+	fi; \
+	[[ "$(COMPOSE_SDK)" == source ]] || { echo "COMPOSE_SDK must be published or source" >&2; exit 2; }; \
+	if [[ -n "$(CONTAINER_PACKAGE_PATH)$(CONTAINERIZATION_PACKAGE_PATH)" ]]; then \
 		$(PARITY_ENV) $(PYTHON) Tools/ci/run-with-local-swift-stack.py \
 			--swift "$(SWIFT)" \
 			--retain-edits \
@@ -2208,7 +2239,7 @@ docker-compose-e2e-fixtures:
 	DOCKER_COMPOSE_E2E_REF="$(DOCKER_COMPOSE_E2E_REF)" ./Tools/parity/sync-docker-compose-e2e-fixtures.sh --strict
 
 docker-compose-parity: docker-compose-reference
-	$(MAKE) --no-print-directory build-release release-parity-build-info container-stack-build-if-needed
+	COMPOSE_SDK=source $(MAKE) --no-print-directory build-release release-parity-build-info container-stack-build-if-needed
 	container_binary="$(CONTAINER_COMPOSE_CONTAINER)"; \
 	if [[ "$$container_binary" == "container" ]]; then \
 		for candidate in "$(LOCAL_CONTAINER_BINARY)" "$(LOCAL_CONTAINER_PACKAGE_BINARY)"; do \
@@ -2654,7 +2685,7 @@ endif
 	$(PYTHON) Tools/release/write-sha256-sidecar.py "$(PLUGIN_ARCHIVE)"
 
 coverage-tools-syntax:
-	$(PYTHON) -m py_compile Tools/build/*.py Tools/coverage/*.py Tools/release/*.py Tools/ci/*.py
+	$(PYTHON) -m py_compile Tools/build/*.py Tools/coverage/*.py Tools/release/*.py Tools/ci/*.py Tools/static-sdk/*.py
 
 actions-lint:
 	$(PYTHON) Tools/ci/validate-actions-workflows.py \

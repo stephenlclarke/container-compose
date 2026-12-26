@@ -1637,9 +1637,8 @@ jobs:
             printf 'containerization_run_id=%s\n' "${run_id}"
           } >> "$GITHUB_OUTPUT"
 
-      # The Makefile passes these sibling checkouts to Package.swift as local
-      # path dependencies. Do not also `swift package edit` them: mixing edit
-      # state with manifest paths makes SwiftPM exhaust graph resolution.
+      # The signed runtime and guest use the same revisions as the SDK lock.
+      # Sibling checkouts verify provenance and never override the SDK.
       - name: Set up Go
         if: steps.recovered-package.outputs.reused != 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -1650,11 +1649,12 @@ jobs:
       - name: Build release package
         if: steps.recovered-package.outputs.reused != 'true'
         run: |
-          make package-release \
+          make package-release COMPOSE_SDK=published \
             PLUGIN_ARCHIVE="${RUNNER_TEMP}/${{ steps.lane.outputs.asset }}" \
             CODESIGN_OPTS="--force --keychain ${DEVELOPER_ID_KEYCHAIN} --sign ${DEVELOPER_ID_APPLICATION_IDENTITY} --timestamp --options runtime"
         working-directory: container-compose
         env:
+          GH_TOKEN: ${{ github.token }}
           CONTAINER_COMPOSE_BRANCH: ${{ needs.resolve-publish-context.outputs.ref_name }}
           CONTAINER_COMPOSE_COMMIT: ${{ needs.resolve-publish-context.outputs.sha }}
           CONTAINER_COMPOSE_LANE: ${{ steps.lane.outputs.package_lane }}

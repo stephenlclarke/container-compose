@@ -369,6 +369,15 @@ jobs:
           test -s sonar-main-recovery/coverage.xml
           test -s sonar-main-recovery/Tools/compose-normalizer/coverage.out
 
+      - name: Link Compose against the published fork libraries
+        working-directory: container-compose
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 Tools/static-sdk/consume.py --configuration debug \
+            --scratch "$RUNNER_TEMP/compose-sdk" --output "$RUNNER_TEMP/sdk-bin/compose"
+          "$RUNNER_TEMP/sdk-bin/compose" version --short
+
       - name: Resolve stack refs
         id: stack-refs
         shell: bash

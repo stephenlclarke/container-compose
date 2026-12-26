@@ -31,7 +31,7 @@ The [Container-family parity development cycle](../architecture/container-family
 Install the user-space prerequisites with Homebrew when needed:
 
 ```sh
-brew install go node python sonar-scanner
+brew install gh go jq node python sonar-scanner
 npm install --global markdownlint-cli
 ```
 
@@ -93,6 +93,74 @@ compatibility.
 | `make stack-transient-clean-plan` | Report marker-owned disposable build state without changing it. |
 | `make stack-transient-clean` | Acquire the build lock, remove only allowlisted marker-owned transient state, recreate empty live scratch directories, and retain cleanup receipts. |
 | `make package` | Release plugin archive and relocatable checksum sidecar. |
+
+### Published Swift libraries
+
+On Apple silicon, `make build`, `make build-release` and `make package` use
+the enhanced fork libraries in [the SDK lock](../../Tools/static-sdk/sdk.lock.json).
+Use Xcode 27.3 (27C47), the macOS 27.3 SDK and an authenticated GitHub CLI
+with read access to the three forks. The first build downloads four archives.
+These contain Container, Containerization, Engine API and shared Swift dependencies.
+Debug and release builds use the same optimised libraries.
+
+The build verifies the compiler, SDK, source pins and archive checksums. It
+checks extracted files on each use and downloads only missing or damaged
+archives. A valid cache works offline. A pin mismatch or failed download stops
+the build. Set `COMPOSE_SDK_CACHE` to move the shared cache from
+`~/Library/Caches/container-compose/sdk`. Set `COMPOSE_SDK_SCRATCH` to move
+the separate debug and release build directories to an SSD.
+
+Use `make build COMPOSE_SDK=source` for local dependency work. Explicit
+package paths, stock builds, full parity, source tests and sanitizers use the
+source graph. A full stack build also uses source when sibling revisions or
+local edits differ from the published pins.
+
+### Refresh the libraries
+
+After updating the enhanced package pins and stack references, use the
+same scratch directory for each refresh. Start with an empty output directory.
+
+```sh
+out="$(mktemp -d)"
+python3 Tools/static-sdk/produce.py --scratch /Volumes/SSD/cf/compose-sdk --output "$out"
+diff -u Tools/static-sdk/sdk.lock.json "$out/sdk.lock.json"
+```
+
+An unchanged lock skips SwiftPM. For changed inputs, the producer reads the
+SwiftPM build plan, reuses incremental objects and packages only affected
+layers. A fresh producer scratch directory can require a full source build.
+The producer uses the native SwiftPM build plan in Xcode 27.3. The normal
+Compose build uses the default Swift build system.
+
+Check the candidate lock and publish each new archive as a developer
+prerelease on the matching fork. The shared dependencies belong to Container.
+Use the exact tag and target from the candidate lock. Keep the previous
+releases available for older pins.
+
+```sh
+(
+set -eu
+for layer in swift-dependencies container-engine-api containerization container; do
+    file="$out/$layer.tar.gz"
+    [ -f "$file" ] || continue
+    repo=$layer
+    if [ "$layer" = swift-dependencies ]; then repo=container; fi
+    tag=$(jq -er --arg key "$layer" '.layers[$key].tag' "$out/sdk.lock.json")
+    target=$(jq -er --arg key "$layer" '.layers[$key].target' "$out/sdk.lock.json")
+    gh release create "$tag" "$file" --repo "stephenlclarke/$repo" \
+        --target "$target" --prerelease --latest=false --title "$tag" --notes "Compose static SDK"
+done
+cp "$out/sdk.lock.json" Tools/static-sdk/sdk.lock.json
+make build-release COMPOSE_SDK=published
+.build/release/compose version --format json
+make cli-smoke COMPOSE_SDK=published
+)
+```
+
+Commit the verified lock with the pin changes. Documentation and application
+publication are separate from the SDK refresh.
+
+### Run from source
 
 Run the plugin directly from source with:
 

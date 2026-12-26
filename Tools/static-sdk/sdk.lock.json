@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "toolchain": {
+    "xcode": "Xcode 27.3\nBuild version 27C47",
+    "swiftc": "0cecabe736faa93e71043e52204cdf1fe59e7f714c2a469ff1da373a251efc21",
+    "sdk": "b57cfc491bdb4fd38c1c044fa558b2578fb560d630219a82f76b9b181f45789c",
+    "architecture": "arm64"
+  },
+  "manifest": "613515ceb83f47ce03c353ad65de01fd9131312442f444c53588844bcc451a56",
+  "resolved": "d70562be076c38323e9a1f1d5430aaa4cfd1d574f7580df9d512140ff6079e99",
+  "layers": {
+    "container": {
+      "tag": "compose-sdk-container-79c8f1b300f623a7287f",
+      "sha256": "79c8f1b300f623a7287f8fb00b9bd186edbb35e37c99e34e440509f6c79f84ac",
+      "inventory": "cfbbea9925f84bce27cf405d21082e7c402d70166399c61d4ac94e829c571c5e",
+      "target": "1731f48b6d3985553ff29af14881e0f70c586c39"
+    },
+    "containerization": {
+      "tag": "compose-sdk-containerization-a215bdd64416942b27ff",
+      "sha256": "a215bdd64416942b27ffcb3cdf9bb2d3eeeb3e1787719e7da0445272b3618583",
+      "inventory": "ddef1c5311d1dfc47a6260a77dcb06b3c6521256b27716cad34e4149bb81de1d",
+      "target": "f23577d6e18032782dc2b8577b8c8d60a4636dfb"
+    },
+    "container-engine-api": {
+      "tag": "compose-sdk-container-engine-api-67b2128f1c846eb72bb8",
+      "sha256": "67b2128f1c846eb72bb8f3b34291a0a1be08a8bc3c5133a8e6c772bd581bca18",
+      "inventory": "75d821aa20200831632f0469849c599a481763f9bb23834ed57cc5deb0cb0f62",
+      "target": "8acc11ae2e81fa5adf60bfa1312c905e2fae8e08"
+    },
+    "swift-dependencies": {
+      "tag": "compose-sdk-swift-dependencies-29c9bbb1ef05aa9bcbbb",
+      "sha256": "29c9bbb1ef05aa9bcbbbad832d1d6127bda508e2f3c2d7f43eb57d4ccc3507a3",
+      "inventory": "90b5a38daf9d105caf380e0e2e48725fa9d3b78e52e0b510068f91864caede86",
+      "target": "1731f48b6d3985553ff29af14881e0f70c586c39"
+    }
+  },
+  "inputs": {
+    "container": "3edeb321e8831b4044ab445d6da793f674c910eefe6c92462e5f01ec6e858f1a",
+    "containerization": "3b6a72e94fe30ac3a3bc31a75ffdb5a774d80f4785175204b061222bdc30e980",
+    "container-engine-api": "3b63820467c28920949fc53f8b9536ae0b3ed7cd1805f5922ff2f33e1f430253",
+    "swift-dependencies": "305c303d6a876c65ccf58e26c4acf229dd212495928220b4ee0495f6a545a915"
+  }
+}

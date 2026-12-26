@@ -75,7 +75,7 @@ def classify(paths: list[str], *, full: bool = False) -> ValidationScope:
             continue
 
         if _under(path, "Tools") and (
-            value.startswith("Tools/build/")
+            value.startswith(("Tools/build/", "Tools/static-sdk/"))
             or value == "Tools/release/stack-refs.json"
         ):
             tools = True

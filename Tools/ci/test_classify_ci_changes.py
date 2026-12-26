@@ -62,7 +62,7 @@ class ClassifyCIChangesTests(unittest.TestCase):
         self.assertFalse(scope.tools)
 
     def test_recoverable_stack_inputs_select_runtime_and_tool_tests(self) -> None:
-        for path in ("Tools/build/stack-pin.py", "Tools/release/stack-refs.json"):
+        for path in ("Tools/build/stack-pin.py", "Tools/release/stack-refs.json", "Tools/static-sdk/sdk.lock.json"):
             with self.subTest(path=path):
                 scope = CLASSIFIER.classify([path])
                 self.assertTrue(scope.heavy)
