@@ -505,6 +505,32 @@ jobs:
         env:
           HAWKEYE_AUTO_INSTALL: "1"
 
+      - name: Compare daemonless CLI behaviour with Docker Compose
+        timeout-minutes: 5
+        working-directory: container-compose
+        shell: bash
+        env:
+          ORACLE_URL: https://github.com/docker/compose/releases/download/v5.5.1/docker-compose-darwin-aarch64
+          ORACLE_SHA256: 998735c9b6fe68a4f05895e6ea73d71ad06f9fc7046383ad89e47346781b6af5
+          CONTAINER_COMPOSE_LIVE: "0"
+          CONTAINER_COMPOSE_CONTAINER: /usr/bin/false
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d "${RUNNER_TEMP}/compose-oracle.XXXXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          export DOCKER_COMPOSE="$scratch/docker-compose"
+          export DOCKER_HOST="unix://$scratch/no-engine.sock"
+          export CONTAINER_COMPOSE="$PWD/.build/debug/compose"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 3 --output "$DOCKER_COMPOSE" "$ORACLE_URL"
+          printf '%s  %s\n' "$ORACLE_SHA256" "$DOCKER_COMPOSE" | shasum -a 256 -c -
+          chmod 700 "$DOCKER_COMPOSE"
+          make docker-compose-reference DOCKER_COMPOSE_REFERENCE="$DOCKER_COMPOSE"
+          shasum -a 256 "$CONTAINER_COMPOSE" Tools/compose-normalizer/compose-normalizer Tools/release/stack-refs.json
+          for fixture in cli-surface config-all-resources env-file; do
+            bash "Tools/parity/check-compose-${fixture}.sh" --strict
+          done
+
       - name: Cache SonarQube packages
         if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

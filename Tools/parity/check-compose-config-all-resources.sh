@@ -29,7 +29,7 @@
 #   DOCKER_COMPOSE     Docker Compose command to compare with. Defaults to
 #                      "docker compose" when available, otherwise docker-compose.
 #
-# This script is intentionally local-only and is not part of CI. It compares
+# This script runs without a container engine in hosted CI. It compares
 # Docker Compose V2 and container-compose config output for selected services,
 # including root --all-resources resource retention for networks, volumes,
 # configs, and secrets, plus the --services projection's service-argument
@@ -265,7 +265,7 @@ for path, label in ((docker_services, "Docker Compose --services"), (container_s
 PY
 }
 
-# Run the local-only parity comparison.
+# Compare the selected resources and service lists.
 run_check() {
     local docker_selected
     local container_selected
