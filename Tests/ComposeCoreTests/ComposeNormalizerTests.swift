@@ -1487,11 +1487,16 @@ struct ComposeNormalizerTests {
             .normalize(options: ComposeOptions(files: ["compose.yml"], projectDirectory: "/tmp/demo"))
 
         let command = try #require(runner.commands.first)
-        #expect(command.executable == "custom-env")
-        #expect(command.arguments.starts(with: ["go", "run", "."]))
+        if let normalizer = ProcessInfo.processInfo.environment["CONTAINER_COMPOSE_NORMALIZER"], !normalizer.isEmpty {
+            #expect(command.executable == normalizer)
+            #expect(!command.arguments.starts(with: ["go", "run", "."]))
+        } else {
+            #expect(command.executable == "custom-env")
+            #expect(command.arguments.starts(with: ["go", "run", "."]))
+            #expect(command.environment?["CONTAINER_COMPOSE_NORMALIZER_CALLER_WORKING_DIRECTORY"] == currentDirectory)
+        }
         #expect(command.arguments.containsSequence(["--file", "\(currentDirectory)/compose.yml"]))
         #expect(command.arguments.containsSequence(["--project-directory", "/tmp/demo"]))
-        #expect(command.environment?["CONTAINER_COMPOSE_NORMALIZER_CALLER_WORKING_DIRECTORY"] == currentDirectory)
     }
 
     @Test("normalizer decodes model variables")
