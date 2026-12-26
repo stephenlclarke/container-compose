@@ -42,9 +42,7 @@ SONARQUBE_PROJECT = "stephenlclarke_container-compose2"
 SONARQUBE_BRANCH = "main"
 CODEQL_REF = "refs/heads/main"
 POLL_INTERVAL_SECONDS = 10
-# Stable CodeQL and SonarQube metric indexing are allowed to use the full
-# workflow timeout. The bounded window prevents publication before exact quality
-# evidence is complete without making Current depend on release-only CodeQL.
+# Allow time for exact-commit SonarQube metrics to become visible.
 POLL_TIMEOUT_SECONDS = 1800
 SHIELDS_STATIC_BADGE_URL = "https://img.shields.io/static/v1"
 # Static snapshot URLs are unique to a release publication, so the longest
