@@ -38,6 +38,81 @@ from retain_evidence import retain, validate_client_environment
 
 
 class LauncherTests(unittest.TestCase):
+    def test_native_admission_is_retained_without_inheriting_it_into_bazel(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            scratch, retained = root / 'scratch', root / 'retained'
+            (scratch / 'invocations').mkdir(parents=True)
+            retained.mkdir()
+            admission = {'schema': 1, 'graph': 'container-native'}
+            environment = {'HOME': str(root), 'COMPOSE_NATIVE_ADMISSION': json.dumps(admission)}
+            source = {'commit': 'a' * 40, 'dirty': False, 'files': {}, 'tooling': {}}
+            identifier = '00000000-0000-0000-0000-000000000003'
+
+            def analyzed(arguments, log, child_environment, recovery):
+                self.assertIn('--define=DEVCONTAINER_NATIVE_BINDING=' +
+                              json.dumps({'admissionSHA256': 'a' * 64}, separators=(',', ':')), arguments)
+                self.assertNotIn('COMPOSE_NATIVE_ADMISSION', child_environment)
+                self.assertEqual(child_environment, {'HOME': str(root)})
+                events = Path(next(arg.split('=', 1)[1] for arg in arguments
+                                   if arg.startswith('--build_event_json_file=')))
+                events.write_text('\n'.join((
+                    json.dumps({'started': {'uuid': identifier, 'command': 'aquery'}}),
+                    json.dumps({'finished': {'exitCode': {'code': 0}}}))) + '\n')
+                log.write_text('actual child output\n')
+                return 0
+
+            with patch.object(run, 'SSD', scratch), patch.object(run, 'RETAINED', retained), \
+                 patch.object(run, 'source_snapshot', return_value=source), \
+                 patch.object(run, 'run_owned', side_effect=analyzed), \
+                 patch('artifacts.native_consumer.readmit') as readmit, \
+                 patch('artifacts.native_consumer.package_binding', return_value={'admissionSHA256': 'a' * 64}) as binding:
+                status = run.execute('aquery', ['--config=release'], 'enhanced', environment,
+                                     root / 'recovery.json')
+            self.assertEqual(status, 0)
+            self.assertEqual(readmit.call_count, 2)
+            readmit.assert_called_with(run.ROOT, admission, retained / 'native-binary-layers',
+                                       ['--config=release'], 'enhanced')
+            binding.assert_called_once_with(admission)
+            self.assertIn('COMPOSE_NATIVE_ADMISSION', environment)
+            with sqlite3.connect(retained / 'bazel-evidence.sqlite') as database:
+                manifest = json.loads(database.execute('SELECT manifest FROM invocations WHERE id=?',
+                                                       (identifier,)).fetchone()[0])
+                contents = database.execute('SELECT bytes FROM blobs WHERE sha256=?',
+                                            (manifest['native-admission.json'],)).fetchone()[0]
+            self.assertEqual(json.loads(contents), admission)
+
+    def test_release_metadata_matches_build_and_configured_queries(self):
+        source = {"commit": "a" * 40, "dirty": False}
+        expected = run.release_metadata("build", ["--config=release"], source)
+        self.assertEqual(len(expected), 3)
+        for command in ("test", "coverage", "aquery", "cquery"):
+            self.assertEqual(run.release_metadata(command, ["--config=release"], source), expected)
+        self.assertEqual(run.release_metadata("aquery", [], source), [])
+        self.assertEqual(run.release_metadata("query", ["--config=release"], source), [])
+        with self.assertRaises(ValueError):
+            run.validated_args(["--define=DEVCONTAINER_COMMIT=fake"])
+        with self.assertRaises(ValueError):
+            run.validated_args(["--define=DEVCONTAINER_NATIVE_BINDING={}"])
+
+    def test_shell_selects_new_python_only_for_explicit_native_admission(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("system", "native"):
+                interpreter = root / name
+                interpreter.write_text('#!/bin/bash\n[[ "${1:-}" == -c ]] && exit 0\nprintf "%s\\n" "' + name + '" "$@"\n')
+                interpreter.chmod(0o755)
+            script = root / "run.sh"
+            original = Path(run.__file__).with_suffix(".sh").read_text()
+            script.write_text(original.replace("/usr/bin/python3", str(root / "system"))
+                              .replace("/opt/homebrew/bin/python3", str(root / "native")))
+            for arguments, expected in ((["build", "--config=stock"], "system"),
+                                        (["build", "--config=enhanced"], "system"),
+                                        (["aquery", "--native-container-source=/source", "--native-layer-locks=/locks"], "native")):
+                result = subprocess.run(["/bin/bash", str(script), *arguments], check=True, capture_output=True, text=True)
+                self.assertEqual(result.stdout.splitlines()[0], expected)
+                self.assertEqual(result.stdout.splitlines()[2:], arguments)
+
     def test_profile_and_dependency_overrides(self) -> None:
         self.assertEqual(run.validated_args(['--config=stock', '//:unit_stock']),
                          ('stock', ['//:unit_stock']))

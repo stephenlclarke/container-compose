@@ -198,6 +198,8 @@ CONTAINER_COMPOSE_LIVE ?= 0
 PARITY_EVIDENCE_DIR ?=
 PARITY_REPETITIONS ?= 3
 PARITY_TIMEOUT_SECONDS ?= 300
+PARITY_SERVICE_MEMORY_MIB ?= 0
+PARITY_RETAIN_FIXTURE_DIR ?= 0
 API_SOCKET_CLIENT_IMAGE ?= docker.io/library/docker:29.2.1-cli@sha256:cab69e2d0a1a2ea9a1ce1060252f439e83483ae41ec09317aecb33b08a0656a5
 ifeq ($(origin PARITY_SINK_BIND_ADDRESS),undefined)
 PARITY_SINK_BIND_ADDRESS := 127.0.0.1
@@ -299,6 +301,8 @@ RELEASE_GATE_PARITY_INPUT_FINGERPRINT = $(shell { printf '%s\n' \
 	'sink-stall-seconds=$(PARITY_SINK_STALL_SECONDS)' \
 	'sink-bind-address='$(call SHELL_QUOTE,$(PARITY_SINK_BIND_ADDRESS)) \
 	'pressure-records=$(PARITY_PRESSURE_RECORDS)' \
+	'service-memory-mib=$(PARITY_SERVICE_MEMORY_MIB)' \
+	'retain-fixture-dir=$(PARITY_RETAIN_FIXTURE_DIR)' \
 	'docker-host-address=$(PARITY_DOCKER_HOST_ADDRESS)' \
 	'container-host-address=$(PARITY_CONTAINER_HOST_ADDRESS)' \
 	'init-image-archive=$(shell if [[ -z "$(PARITY_INIT_IMAGE_ARCHIVE)" ]]; then printf unset; elif [[ -f "$(PARITY_INIT_IMAGE_ARCHIVE)" ]]; then shasum -a 256 "$(PARITY_INIT_IMAGE_ARCHIVE)" | awk '{print $$1}'; else printf missing; fi)' \
@@ -329,6 +333,8 @@ PARITY_ENV = \
 	PARITY_FIXTURE_IMAGE_ARCHIVE_REFERENCE="$(PARITY_FIXTURE_IMAGE_ARCHIVE_REFERENCE)" \
 	PARITY_REPETITIONS="$(PARITY_REPETITIONS)" \
 	PARITY_TIMEOUT_SECONDS="$(PARITY_TIMEOUT_SECONDS)" \
+	PARITY_SERVICE_MEMORY_MIB="$(PARITY_SERVICE_MEMORY_MIB)" \
+	PARITY_RETAIN_FIXTURE_DIR="$(PARITY_RETAIN_FIXTURE_DIR)" \
 	PARITY_SINK_BIND_ADDRESS="$${PARITY_SINK_BIND_ADDRESS}"
 MARKDOWN_FILES = $(shell /usr/bin/git ls-files '*.md')
 DOCKER_COMPOSE_PARITY_TARGETS := \
@@ -413,6 +419,18 @@ SWIFT_TEST_FLAGS += $(if $(strip $(SWIFT_TEST_FRAMEWORK_SEARCH_PATH)),-Xswiftc -
 .PHONY: bazel-compose-qualify bazel-compose-development-bridge bazel-compose-development-parity bazel-compose-development-parity-performance bazel-compose-capture-reference bazel-workflow-tools-test
 .PHONY: bazel-compose-release-prepare bazel-compose-release-publish bazel-compose-release-verify bazel-compose-recover
 .PHONY: bazel-compose-stable-finalize bazel-compose-stable-tools-test bazel-compose-stable-publish bazel-compose-runtime-formula
+.PHONY: bazel-stock-test-support bazel-stock-test-support-tools-test
+
+STOCK_TEST_SUPPORT_LAYERS ?=
+STOCK_TEST_SUPPORT_OUTPUT ?=
+
+# This opt-in component gate preserves the five published product layers.
+bazel-stock-test-support:
+	@test -n $(call SHELL_QUOTE,$(STOCK_TEST_SUPPORT_LAYERS)) -a -n $(call SHELL_QUOTE,$(STOCK_TEST_SUPPORT_OUTPUT)) || { printf '%s\n' 'Set STOCK_TEST_SUPPORT_LAYERS and fresh STOCK_TEST_SUPPORT_OUTPUT' >&2; exit 2; }
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) Tools/bazel/test_support.py --root $(call SHELL_QUOTE,$(CURDIR)) --layers $(call SHELL_QUOTE,$(STOCK_TEST_SUPPORT_LAYERS)) --output $(call SHELL_QUOTE,$(STOCK_TEST_SUPPORT_OUTPUT))
+
+bazel-stock-test-support-tools-test:
+	$(TOOL_TEST_TEMP_ENV) PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=Tools/bazel $(PYTHON) -m unittest -q test_test_support
 
 COMPOSE_CONTAINER_ROOT ?=
 COMPOSE_Q_EVIDENCE ?=
@@ -425,7 +443,7 @@ COMPOSE_RECOVERY_EVIDENCE ?=
 bazel-workflow-tools-test:
 	$(TOOL_TEST_TEMP_ENV) PYTHONPATH="Tools/bazel:Tools/bazel/artifacts" $(PYTHON) -m unittest -q \
 		 test_local_launcher test_hosted_quality test_qualify_local test_qualify_development test_benchmark_evidence \
-		 test_prebuilt_parity_tests test_full_suite test_full_suite_scratch test_fixture_cache test_qualified_process test_compose_release test_q_assets
+		 test_prebuilt_parity_tests test_notice_exports test_full_suite test_full_suite_scratch test_fixture_cache test_qualified_process test_compose_release test_q_assets
 	$(TOOL_TEST_TEMP_ENV) PYTHONPATH="Tools/bazel:Tools/bazel/artifacts" $(PYTHON) -m unittest \
 		discover -s Tools/bazel/artifacts -p 'test_*.py' -q
 	$(TOOL_TEST_TEMP_ENV) $(PYTHON) Tools/parity/test_keychain_fixture.py
