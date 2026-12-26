@@ -45,10 +45,13 @@ if [[ -n "$ref" ]]; then
   gh auth status --hostname github.com >/dev/null
 fi
 
+make go-normalizer-build
+export CONTAINER_COMPOSE_NORMALIZER="$PWD/Tools/compose-normalizer/compose-normalizer"
 toolchain="$(swift --version)"
 fingerprint="$(printf '%s\n' "$toolchain" | shasum -a 256 | awk '{print $1}')"
 scratch=".build/sanitizers/enhanced-$sanitizer-$fingerprint"
 mkdir -p "$scratch"
+export COMPOSE_TEST_BINARY="$PWD/$scratch/debug/compose"
 log="$(mktemp "$scratch/test.XXXXXXXX")"
 printf 'Commit %s, %s sanitizer, log %s\n%s\n' "$commit" "$sanitizer" "$log" "$toolchain"
 

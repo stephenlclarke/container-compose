@@ -1754,8 +1754,10 @@ struct ComposeNormalizerTests {
             ])).normalize(options: ComposeOptions(files: ["compose.yml"]))
             Issue.record("Expected command failure")
         } catch let error as ComposeError {
+            let override = ProcessInfo.processInfo.environment["CONTAINER_COMPOSE_NORMALIZER"] ?? ""
+            let command = override.isEmpty ? "/usr/bin/env go run ." : override
             #expect(error == .commandFailed(
-                command: "/usr/bin/env go run . --file \(FileManager.default.currentDirectoryPath)/compose.yml --project-directory \(FileManager.default.currentDirectoryPath)",
+                command: "\(command) --file \(FileManager.default.currentDirectoryPath)/compose.yml --project-directory \(FileManager.default.currentDirectoryPath)",
                 status: 23,
                 stderr: "bad compose"
             ))

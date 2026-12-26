@@ -365,9 +365,7 @@ The dry run validates retained evidence but deliberately reads no token and perf
 
 Run `make upstream-divergence-report` before upstream handoff, runtime-stack promotion, or release review work. The report compares `container`, `containerization`, and `container-builder-shim` against their Apple upstream `main` refs, lists fork-only and upstream-only commit subjects, and checks whether Apple upstream can merge cleanly into the local checkout. Use `make upstream-divergence-check` when the review needs a hard failure, and `make upstream-divergence-release-check` before a stable release so an upstream-behind fork cannot be promoted.
 
-GitHub Actions separates source checks, macOS runtime validation, sanitizers,
-formatting, CodeQL, SonarCloud, package publication, and Homebrew formula syntax
-into focused workflows. Both the full and documentation/formula-only paths
+GitHub Actions checks the source, macOS runtime, formatting, SonarCloud results and Homebrew formula syntax. Package publication runs separately. Run the sanitizers locally. CodeQL also supports manual recovery for a published release. Both the full and documentation/formula-only paths
 publish the required `CI / Validate` result. The
 stable release helper runs `make release-gate` locally against the candidate
 tree before source promotion. That gate runs builder-shim coverage, containerization

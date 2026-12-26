@@ -850,7 +850,7 @@ struct ContainerPackagePreflightProcessTests {
       try? stderrHandle.close()
     }
 
-    let composeExecutable = URL(fileURLWithPath: ".build/debug/compose")
+    let composeExecutable = preflightComposeExecutable()
     #expect(FileManager.default.isExecutableFile(atPath: composeExecutable.path))
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/time")
@@ -1106,11 +1106,15 @@ private struct PreflightProcessTermination: Sendable {
   let status: Int32
 }
 
+private func preflightComposeExecutable() -> URL {
+  URL(fileURLWithPath: ProcessInfo.processInfo.environment["COMPOSE_TEST_BINARY"] ?? ".build/debug/compose")
+}
+
 private func makeInterruptedPreflightProcess(
   fakeContainer: URL,
   pidFile: URL
 ) throws -> InterruptedPreflightProcess {
-  let composeExecutable = URL(fileURLWithPath: ".build/debug/compose")
+  let composeExecutable = preflightComposeExecutable()
   #expect(FileManager.default.isExecutableFile(atPath: composeExecutable.path))
   let process = Process()
   let (terminations, continuation) = AsyncStream.makeStream(

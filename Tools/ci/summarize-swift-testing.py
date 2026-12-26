@@ -36,7 +36,7 @@ def testing_counts(log: str) -> tuple[int, int]:
     skipped = 0
     for line in log.splitlines():
         if match := TEST_RUN_PATTERN.match(line):
-            total = int(match.group(1))
+            total = (total or 0) + int(match.group(1))
         if EXECUTED_TEST_PATTERN.match(line):
             executed_events += 1
         if SKIPPED_TEST_PATTERN.match(line):

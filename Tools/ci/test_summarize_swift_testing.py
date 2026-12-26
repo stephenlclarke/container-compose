@@ -55,6 +55,15 @@ class SwiftTestingSummaryTests(unittest.TestCase):
 
         self.assertEqual(summary.testing_counts(log), (7, 2))
 
+    def test_counts_all_test_target_summaries(self) -> None:
+        """SwiftPM can print a separate total for each test target."""
+        log = """
+➜ Test "live" skipped: "requires runtime"
+✔ Test run with 2 tests in 1 suite passed after 0.001 seconds.
+✔ Test run with 3 tests in 1 suite passed after 0.001 seconds.
+"""
+        self.assertEqual(summary.testing_counts(log), (4, 1))
+
     def test_event_count_is_fallback_without_final_summary(self) -> None:
         """Interrupted logs retain the observable event count."""
         log = """
