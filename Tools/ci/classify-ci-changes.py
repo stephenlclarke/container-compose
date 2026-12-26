@@ -30,6 +30,11 @@ RUNTIME_DRIVER_PATHS = {
     "Tools/ci/summarize-swift-testing.py",
     "Tools/ci/use-stack-container.sh",
     "Tools/ci/use-stack-containerization.sh",
+    "Tools/parity/check-docker-compose-reference.sh",
+    "Tools/parity/check-compose-cli-surface.sh",
+    "Tools/parity/check-compose-config-all-resources.sh",
+    "Tools/parity/check-compose-env-file.sh",
+    "Tools/parity/compose-cli-surface.allowlist",
 }
 
 
