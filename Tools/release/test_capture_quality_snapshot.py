@@ -751,6 +751,7 @@ class CaptureQualitySnapshotTests(unittest.TestCase):
         self.assertNotIn("retained as historical evidence", snapshot)
 
     def test_publication_snapshot_does_not_query_codeql(self) -> None:
+        module = load_module()
         with mock.patch.object(module, "find_sonarqube_analysis", return_value={"key": "analysis"}), \
                 mock.patch.object(module, "find_codeql_analysis") as scan:
             self.assertEqual(
