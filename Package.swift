@@ -40,7 +40,7 @@ let containerDependency: Package.Dependency = {
     return enhancedRuntime
         ? .package(
             url: "https://github.com/stephenlclarke/container.git",
-            revision: "1731f48b6d3985553ff29af14881e0f70c586c39",
+            revision: "3e36e90ef5ae1b27e803089897320989d7ec038f",
         )
         : .package(url: "https://github.com/apple/container.git", exact: "1.4.1")
 }()
@@ -54,7 +54,7 @@ let containerizationDependency: Package.Dependency = {
     return enhancedRuntime
         ? .package(
             url: "https://github.com/stephenlclarke/containerization.git",
-            revision: "f23577d6e18032782dc2b8577b8c8d60a4636dfb",
+            revision: "47e43a65a869e4c125d290f68db6213b6c01b54d",
         )
         : .package(url: "https://github.com/apple/containerization.git", exact: "0.45.0")
 }()
