@@ -2595,7 +2595,7 @@ github_cli() {{
                 self.assertIn("  cancel-in-progress: false\n", workflow)
                 self.assertIn("  queue: max\n", workflow)
 
-    def test_release_helper_runs_released_docc_last_from_a_durable_manifest(
+    def test_standalone_documentation_uses_a_durable_manifest(
         self,
     ) -> None:
         publish = self.script[
@@ -2603,13 +2603,11 @@ github_cli() {{
                 "tag_stable_version() {"
             )
         ]
+        self.assertNotIn('dispatch_stable_documentation "${version}"', publish)
+        self.assertIn('dispatch_stable_documentation "${VERSION_SELECTOR}"', self.script)
         self.assertLess(
             publish.index('dispatch_stable_release_gate "${version}"'),
             publish.index('dispatch_compose_stable_package "${version}"'),
-        )
-        self.assertLess(
-            publish.index('dispatch_compose_stable_package "${version}"'),
-            publish.index('dispatch_stable_documentation "${version}"'),
         )
         self.assertIn("write_release_documentation_manifest", self.script)
         self.assertIn("Tools/release/documentation-refs.json", self.script)
