@@ -466,7 +466,7 @@ jobs:
       - name: Run quick validation
         if: github.event_name == 'pull_request'
         timeout-minutes: 45
-        run: make test go-build cli-smoke-built
+        run: make test go-normalizer-build cli-smoke-built
         working-directory: container-compose
         env:
           HAWKEYE_AUTO_INSTALL: "1"
@@ -500,7 +500,7 @@ jobs:
           github.ref_type == 'tag' ||
           github.event_name == 'workflow_dispatch'
         timeout-minutes: 10
-        run: make go-build cli-smoke-built
+        run: make go-normalizer-build cli-smoke-built
         working-directory: container-compose
         env:
           HAWKEYE_AUTO_INSTALL: "1"

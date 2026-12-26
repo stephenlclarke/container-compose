@@ -872,7 +872,7 @@ workflow: ci package
 
 ci: check coverage-check go-build cli-smoke-built
 
-ci-fast: check test go-build cli-smoke-built
+ci-fast: check test go-normalizer-build cli-smoke-built
 
 release-gate-environment-fingerprint-check:
 	@environment_fingerprint="$$( $(PYTHON) ./Tools/ci/fingerprint-release-environment.py)"; \
@@ -1092,10 +1092,15 @@ swift-coverage: swift-test-build
 go-test:
 	cd Tools/compose-normalizer && $(GO) test ./... -coverpkg=./... -coverprofile=coverage.out -covermode=atomic
 
-go-build:
-	cd Tools/compose-normalizer && $(GO_RELEASE_ENV) $(GO) build $(GO_RELEASE_BUILD_FLAGS) -ldflags "$(GO_RELEASE_LDFLAGS)" -o compose-normalizer .
-	cd Tools/compose-normalizer && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build $(GO_RELEASE_BUILD_FLAGS) -ldflags "$(GO_RELEASE_LDFLAGS)" -o compose-volume-initializer-linux-arm64 ./cmd/volume-initializer
-	cd Tools/compose-normalizer && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(GO_RELEASE_BUILD_FLAGS) -ldflags "$(GO_RELEASE_LDFLAGS)" -o compose-volume-initializer-linux-amd64 ./cmd/volume-initializer
+.PHONY: go-normalizer-build go-volume-build
+go-normalizer-build:
+	cd Tools/compose-normalizer && GOWORK=off GOFLAGS=-mod=readonly $(GO_RELEASE_ENV) $(GO) build $(GO_RELEASE_BUILD_FLAGS) -ldflags "$(GO_RELEASE_LDFLAGS)" -o compose-normalizer .
+
+go-volume-build:
+	cd Tools/compose-normalizer && GOWORK=off GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build $(GO_RELEASE_BUILD_FLAGS) -ldflags "$(GO_RELEASE_LDFLAGS)" -o compose-volume-initializer-linux-arm64 ./cmd/volume-initializer
+	cd Tools/compose-normalizer && GOWORK=off GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(GO_RELEASE_BUILD_FLAGS) -ldflags "$(GO_RELEASE_LDFLAGS)" -o compose-volume-initializer-linux-amd64 ./cmd/volume-initializer
+
+go-build: go-normalizer-build go-volume-build
 	$(MAKE) go-release-check
 
 GO_RELEASE_BINARY ?= Tools/compose-normalizer/compose-normalizer

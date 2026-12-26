@@ -3,7 +3,7 @@
 set -euo pipefail
 
 refs=${1:?expected stack-refs.json}
-output=${2:?expected archive destination}
+output=${2:?expected archive destination or --check-metadata}
 compose_lock=${3:?expected Compose Package.resolved}
 producer=stephenlclarke/container
 source_sha="$(jq -er '.components.container | select(.repository == "stephenlclarke/container") | .ref' "$refs")"
@@ -33,9 +33,13 @@ gh api "repos/$producer/contents/Package.resolved?ref=$source_sha" -H 'Accept: a
     exit 1
 }
 asset=container-homebrew-main-release-arm64.tar.gz
-gh api "repos/$producer/releases/tags/$tag" |
-    jq -e --arg tag "$tag" '.tag_name == $tag and .draft == false and .prerelease == true and .published_at != null' >/dev/null || {
-    printf 'Container release %s is not a published branch prerelease.\n' "$tag" >&2
+release="$(gh api "repos/$producer/releases/tags/$tag")"
+jq -e --arg tag "$tag" --arg asset "$asset" --arg digest "sha256:$pinned_sha" '
+    .tag_name == $tag and .draft == false and .prerelease == true and .published_at != null and
+    ([.assets[] | select(.name == $asset)] |
+        length == 1 and .[0].state == "uploaded" and .[0].size > 0 and .[0].digest == $digest)
+' <<< "$release" >/dev/null || {
+    printf 'Container release %s does not expose the pinned archive digest.\n' "$tag" >&2
     exit 1
 }
 gh api "repos/$producer/git/ref/tags/$tag" |
@@ -44,6 +48,10 @@ gh api "repos/$producer/git/ref/tags/$tag" |
     printf 'Container release tag %s does not point to %s.\n' "$tag" "$source_sha" >&2
     exit 1
 }
+if [[ "$output" == --check-metadata ]]; then
+    printf 'Container release %s advertises pinned SHA-256 %s.\n' "$tag" "$pinned_sha"
+    exit 0
+fi
 scratch="$(mktemp -d "$(dirname "$output")/.runtime-release.XXXXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 gh release download "$tag" --repo "$producer" --pattern "$asset" --dir "$scratch"

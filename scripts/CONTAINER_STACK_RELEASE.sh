@@ -80,6 +80,9 @@ Modes:
         -+-    increment minor and reset patch to 0
         +--    increment major and reset minor and patch to 0
 
+  docs MAJOR.MINOR.PATCH
+      Build and retain documentation for a published stable release.
+
   Source tags are bare MAJOR.MINOR.PATCH for Apple compatibility.
 
 Options:
@@ -242,6 +245,14 @@ parse_arguments() {
   EXECUTE=0
   case "${MODE}" in
     plan)
+      ;;
+    docs)
+      VERSION_SELECTOR="${1:-}"
+      if [[ ! "${VERSION_SELECTOR}" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+        printf 'docs requires a published stable tag in MAJOR.MINOR.PATCH form\n' >&2
+        exit 2
+      fi
+      shift
       ;;
     release)
       VERSION_SELECTOR="${1:-}"
@@ -7384,7 +7395,7 @@ dispatch_stable_documentation() {
     printf 'would use the exact documentation refs committed in the stable source tag\n'
     printf 'would run: gh workflow run docs.yml --repo %s --ref main -f ref=%s\n' \
       "$(github_repo "${COMPOSE_REPO}")" "${version}"
-    printf 'would build the four DocC sites in parallel and deploy Pages as the final release operation\n'
+    printf 'would build the four DocC sites in parallel and deploy Pages in the separate documentation workflow\n'
     return 0
   fi
 
@@ -7478,7 +7489,6 @@ publish_stable_release() {
     return 0
   fi
   dispatch_compose_stable_package "${version}"
-  dispatch_stable_documentation "${version}"
   print_stable_release_point "${version}" "container-compose stable package workflow dispatch"
 }
 
@@ -7546,7 +7556,6 @@ resume_stable_release() {
         recover_published_stable_binary_assets "${version}"
         complete_compose_stable_workflow "${version}" "true" ""
       fi
-      dispatch_stable_documentation "${version}"
       print_stable_release_point "${version}" "verified recovery from immutable release assets"
     else
       authority_record="$(ensure_published_stable_recovery_authority "${version}")"
@@ -7558,7 +7567,6 @@ resume_stable_release() {
         "${stable_formula_identities_before}" "${authority_init_digest}"
       require_stable_init_image_authority_unchanged \
         "${version}" "${authority_object}" "${authority_init_digest}"
-      dispatch_stable_documentation "${version}"
       print_stable_release_point "${version}" "maintenance backfill asset recovery"
     fi
     return 0
@@ -7868,6 +7876,16 @@ main() {
   case "${MODE}" in
     plan)
       plan
+      ;;
+    docs)
+      if [[ "${EXECUTE}" == "1" ]]; then
+        initialize_release_storage
+        stable_release_is_published "${VERSION_SELECTOR}" || {
+          printf 'Documentation requires a published stable release.\n' >&2
+          return 1
+        }
+      fi
+      dispatch_stable_documentation "${VERSION_SELECTOR}"
       ;;
     release)
       trap cleanup_current_init_image_authority EXIT

@@ -2479,7 +2479,7 @@ github_cli() {{
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
         fail_fast = workflow[
             workflow.index("  release-preflight:") : workflow.index(
-                "  codeql-release:"
+                "  package:"
             )
         ]
 
@@ -2488,6 +2488,8 @@ github_cli() {{
         self.assertIn("ref: ${{ github.sha }}", fail_fast)
         self.assertIn("name: Require Current stack pins to match fork mains", fail_fast)
         self.assertIn("name: Require exact Current VM-init authority", fail_fast)
+        self.assertIn("name: Require the pinned Container runtime release", fail_fast)
+        self.assertIn("--check-metadata Package.resolved", fail_fast)
         guest = fail_fast.split("name: Require exact Current VM-init authority", 1)[1].split("      - name:", 1)[0]
         self.assertIn("GH_TOKEN: ${{ github.token }}", guest)
         self.assertNotIn("HOMEBREW_TAP_TOKEN", guest)
@@ -2530,11 +2532,7 @@ github_cli() {{
         self.assertIn(".permissions.push", workflow)
         self.assertIn("name: Checkout pinned Container formula source", workflow)
         self.assertIn("--container-repository container", workflow)
-        self.assertLess(
-            workflow.index("name: Fail-Fast Release Configuration"),
-            workflow.index("name: CodeQL"),
-        )
-        self.assertLess(workflow.index("name: CodeQL"), workflow.index("name: Package"))
+        self.assertLess(workflow.index("name: Fail-Fast Release Configuration"), workflow.index("name: Package"))
         freshness = workflow[
             workflow.index("- name: Verify current source is still latest") : workflow.index(
                 "- name: Checkout immutable release control tools",
@@ -4145,6 +4143,20 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn("cache: false", setup_go)
         self.assertNotIn("cache-dependency-path:", setup_go)
 
+    def test_packaging_retry_reuses_only_verified_signed_bytes_from_the_same_run(self) -> None:
+        workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
+        recovery, package = workflow.split("- name: Recover the signed Compose package from this run", 1)[1].split(
+            "- name: Install Developer ID application certificate", 1
+        )
+        self.assertIn("github.run_attempt > 1", recovery)
+        self.assertIn('gh run download "$GITHUB_RUN_ID"', recovery)
+        self.assertIn('cat "$archive.sha256"', recovery)
+        self.assertIn('gh attestation verify "$archive"', recovery)
+        self.assertIn('--source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners', recovery)
+        for name in ("Build release package", "Attest release package", "Upload workflow artifact"):
+            self.assertIn(f"- name: {name}\n        if: steps.recovered-package.outputs.reused != 'true'", package)
+        self.assertIn("- name: Verify Developer ID signed release archives\n        shell: bash", package)
+
     def test_package_build_uses_manifest_paths_without_swiftpm_edits(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
         package_build = workflow[
@@ -4205,15 +4217,12 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn('(.event == "push" or .event == "workflow_dispatch")', current_authority)
         self.assertNotIn("--event push", current_authority)
 
-    def test_codeql_runs_only_for_release_publication_or_recovery(self) -> None:
+    def test_codeql_runs_independently_after_publication(self) -> None:
         codeql = CODEQL_WORKFLOW.read_text(encoding="utf-8")
         package = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
         benchmark = (ROOT / ".github" / "workflows" / "published-benchmark.yml").read_text(
             encoding="utf-8"
         )
-        release_codeql = package[
-            package.index("  codeql-release:") : package.index("  package:")
-        ]
         package_job = package[
             package.index("  package:") : package.index("  repair-stable-tap:")
         ]
@@ -4230,25 +4239,9 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn("CodeQL release authority changed while analysis ran", codeql)
         self.assertIn("name: CodeQL", codeql)
         self.assertIn("needs.analyze.result", codeql)
-        self.assertIn("codeql-release:", package)
-        self.assertIn("needs:\n      - resolve-publish-context\n      - release-preflight", package)
-        self.assertIn(
-            "needs.resolve-publish-context.outputs.ref_type == 'tag'",
-            release_codeql,
-        )
-        self.assertIn("always()", package_job)
-        self.assertIn("!cancelled()", package_job)
+        self.assertNotIn("codeql-release:", package)
+        self.assertNotIn("github/codeql-action", package_job)
         self.assertIn("needs.release-preflight.result == 'success'", package_job)
-        self.assertIn(
-            "needs.resolve-publish-context.outputs.ref_type != 'tag'",
-            package_job,
-        )
-        self.assertIn("needs.codeql-release.result == 'success'", package_job)
-        self.assertIn("Verify CodeQL release authority after analysis", release_codeql)
-        self.assertLess(
-            release_codeql.index("Analyze CodeQL release source"),
-            release_codeql.index("Verify CodeQL release authority after analysis"),
-        )
         self.assertNotIn("workflow run codeql.yml", benchmark)
 
     def test_benchmark_publication_rechecks_exact_release_authority(self) -> None:
@@ -6128,7 +6121,7 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn('gh run watch "${STABLE_GATE_RUN_ID}"', continuation)
         self.assertIn("dispatch_and_wait prebuilt-binaries.yml false", continuation)
         self.assertIn("dispatch_and_wait prebuilt-binaries.yml true", continuation)
-        self.assertIn("dispatch_and_wait docs.yml", continuation)
+        self.assertNotIn("dispatch_and_wait docs.yml", continuation)
         self.assertIn(".immutable == true", continuation)
         self.assertTrue(os.access(RUNNER_INSTALLER, os.X_OK))
 
@@ -10174,7 +10167,7 @@ esac
             )
             self.assertEqual(published.returncode, 0, published.stderr)
             self.assertIn("repair 0.6.70", published.stdout)
-            self.assertIn("docs 0.6.70", published.stdout)
+            self.assertNotIn("docs 0.6.70", published.stdout)
             self.assertIn("verified recovery from immutable release assets", published.stdout)
 
             unpublished = self.run_release_function(
@@ -10222,7 +10215,7 @@ esac
             self.assertEqual(resumed.returncode, 0, resumed.stderr)
             self.assertIn("verified 0.6.70", resumed.stdout)
             self.assertIn("no package workflow required", resumed.stdout)
-            self.assertIn("docs 0.6.70", resumed.stdout)
+            self.assertNotIn("docs 0.6.70", resumed.stdout)
 
     def test_stable_gate_reuses_exact_successful_control_run(self) -> None:
         reused = self.run_release_function(
@@ -10523,7 +10516,7 @@ esac
 
             self.assertEqual(recovered.returncode, 0, recovered.stderr)
             self.assertIn(f"init 0.13.1 {'a' * 64}", recovered.stdout)
-            self.assertIn("docs 0.13.1", recovered.stdout)
+            self.assertNotIn("docs 0.13.1", recovered.stdout)
             self.assertIn(
                 f"verify 0.13.1 false formulae-before {'a' * 64}",
                 recovered.stdout,
