@@ -119,6 +119,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sonarqube-project", default=SONARQUBE_PROJECT)
     parser.add_argument("--sonarqube-branch", default=SONARQUBE_BRANCH)
     parser.add_argument("--codeql-ref", default=CODEQL_REF)
+    parser.add_argument("--sonarqube-only", action="store_true",
+                        help="Capture publication metrics without waiting for independent CodeQL")
     parser.add_argument(
         "--svg-output",
         type=Path,
@@ -511,9 +513,10 @@ def wait_for_quality_evidence(
     poll_interval: int,
     poll_timeout: int,
     allow_retained_sonarqube: bool,
+    require_codeql: bool = True,
 ) -> tuple[
     dict[str, Any] | None,
-    dict[str, Any],
+    dict[str, Any] | None,
     RetainedSonarEvidence | None,
 ]:
     if poll_interval <= 0 or poll_timeout <= 0:
@@ -525,15 +528,18 @@ def wait_for_quality_evidence(
         sonar_analysis = find_sonarqube_analysis(
             host=host, project=project, branch=branch, commit=commit
         )
-        codeql_analysis = find_codeql_analysis(
-            gh=gh,
-            repository=repository,
-            ref=codeql_ref,
-            commit=commit,
-        )
-        if codeql_analysis is not None and sonar_analysis is not None:
+        codeql_analysis = None
+        if require_codeql:
+            codeql_analysis = find_codeql_analysis(
+                gh=gh,
+                repository=repository,
+                ref=codeql_ref,
+                commit=commit,
+            )
+        scan_ready = not require_codeql or codeql_analysis is not None
+        if scan_ready and sonar_analysis is not None:
             return sonar_analysis, codeql_analysis, None
-        if codeql_analysis is not None and allow_retained_sonarqube:
+        if scan_ready and allow_retained_sonarqube:
             retained_evidence = find_retained_sonarqube_evidence(
                 gh=gh,
                 repository=repository,
@@ -548,12 +554,12 @@ def wait_for_quality_evidence(
             ):
                 return None, codeql_analysis, retained_evidence
         if time.monotonic() >= deadline:
-            if codeql_analysis is not None and retained_evidence is not None:
+            if scan_ready and retained_evidence is not None:
                 return None, codeql_analysis, retained_evidence
             waiting_for = []
             if sonar_analysis is None:
                 waiting_for.append("SonarQube")
-            if codeql_analysis is None:
+            if require_codeql and codeql_analysis is None:
                 waiting_for.append("CodeQL")
             raise ValueError(
                 f"timed out waiting for {' and '.join(waiting_for)} analysis of {commit}"
@@ -954,12 +960,10 @@ def resolved_badges(
     if sonar_measures is None:
         if retained_sonar_evidence is None:
             raise ValueError("SonarQube metrics or retained evidence are required")
-        if codeql_analysis is None:
-            raise ValueError("retained SonarQube evidence requires CodeQL analysis")
-        return [
-            *retained_sonar_badges(evidence=retained_sonar_evidence),
-            *codeql_badges(analysis=codeql_analysis),
-        ]
+        badges = list(retained_sonar_badges(evidence=retained_sonar_evidence))
+        if codeql_analysis is not None:
+            badges.extend(codeql_badges(analysis=codeql_analysis))
+        return badges
     if retained_sonar_evidence is not None:
         raise ValueError("SonarQube metrics and retained evidence are mutually exclusive")
     return list(snapshot_badges(sonar_measures=sonar_measures, codeql_analysis=codeql_analysis))
@@ -986,7 +990,7 @@ def render_snapshot(
         if codeql_analysis is None:
             analysis_summary = (
                 f"- SonarQube `main` analysis `{sonar_analysis['date']}` covers "
-                f"`{commit}`. CodeQL is reserved for stable releases."
+                f"`{commit}`. CodeQL is reported separately in GitHub Code Scanning."
             )
         else:
             analysis_summary = (
@@ -1000,8 +1004,10 @@ def render_snapshot(
             f"({retained_sonar_evidence.ci_job_url}) completed at "
             f"`{retained_sonar_evidence.completed_at}` and cover `{commit}`. "
             "SonarCloud no longer retains the per-metric history for this commit; "
-            "no later metrics were substituted. CodeQL analysis covers the same commit."
+            "no later metrics were substituted."
         )
+        if codeql_analysis is not None:
+            analysis_summary += " CodeQL analysis covers the same commit."
     else:
         raise ValueError("SonarQube analysis or retained evidence is required")
     badges = resolved_badges(
@@ -1038,7 +1044,7 @@ def main() -> None:
             )
         retained_sonar_evidence = None
         sonar_measures = None
-        if args.release_kind == "current":
+        if args.release_kind == "current" or (args.sonarqube_only and not args.allow_expired_sonarqube_metrics):
             sonar_analysis, sonar_measures = wait_for_current_sonarqube_evidence(
                 host=args.sonarqube_url,
                 project=args.sonarqube_project,
@@ -1064,6 +1070,7 @@ def main() -> None:
                 poll_interval=args.poll_interval,
                 poll_timeout=args.poll_timeout,
                 allow_retained_sonarqube=True,
+                require_codeql=not args.sonarqube_only,
             )
         else:
             sonar_analysis, codeql_analysis = wait_for_analyses(

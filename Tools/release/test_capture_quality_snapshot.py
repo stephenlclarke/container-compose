@@ -747,8 +747,22 @@ class CaptureQualitySnapshotTests(unittest.TestCase):
 
         self.assertIn("immutable, exact-commit Current build", snapshot)
         self.assertIn("never change", snapshot)
-        self.assertIn("CodeQL is reserved for stable releases", snapshot)
+        self.assertIn("CodeQL is reported separately in GitHub Code Scanning", snapshot)
         self.assertNotIn("retained as historical evidence", snapshot)
+
+    def test_publication_snapshot_does_not_query_codeql(self) -> None:
+        with mock.patch.object(module, "find_sonarqube_analysis", return_value={"key": "analysis"}), \
+                mock.patch.object(module, "find_codeql_analysis") as scan:
+            self.assertEqual(
+                module.wait_for_quality_evidence(
+                    host="https://example.test", project="compose", branch="main", gh="gh",
+                    repository="owner/repo", codeql_ref="refs/heads/main", commit="a" * 40,
+                    poll_interval=1, poll_timeout=1, allow_retained_sonarqube=True,
+                    require_codeql=False,
+                ),
+                ({"key": "analysis"}, None, None),
+            )
+            scan.assert_not_called()
 
     def test_current_snapshot_omits_stable_only_codeql_badges(self) -> None:
         module = load_module()
@@ -796,7 +810,7 @@ class CaptureQualitySnapshotTests(unittest.TestCase):
         self.assertEqual(badge_rows(current)[0].count("!["), 11)
         self.assertEqual(badge_rows(stable)[0].count("!["), 14)
         self.assertNotIn("CodeQL Analysis", current)
-        self.assertIn("CodeQL is reserved for stable releases", current)
+        self.assertIn("CodeQL is reported separately in GitHub Code Scanning", current)
         self.assertIn("img.shields.io/static/v1", current)
         self.assertIn("img.shields.io/static/v1", stable)
         self.assertIn("(quality-snapshot.svg)", stable)
@@ -992,7 +1006,7 @@ class CaptureQualitySnapshotTests(unittest.TestCase):
             module.main()
 
         module.find_codeql_analysis.assert_not_called()
-        self.assertIn("CodeQL is reserved for stable releases", output.getvalue())
+        self.assertIn("CodeQL is reported separately in GitHub Code Scanning", output.getvalue())
 
     def test_cli_uses_retained_exact_sonar_evidence_for_stable(self) -> None:
         module = load_module()

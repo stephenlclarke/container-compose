@@ -1914,6 +1914,7 @@ jobs:
             --repo "${GITHUB_REPOSITORY}"
             --commit "${PUBLISH_SHA}"
             --release-kind "${quality_release_kind}"
+            --sonarqube-only
             --badge-snapshot-id "${PUBLISH_SHA}"
             --verify-static-badges
           )
