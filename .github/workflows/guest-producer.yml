@@ -252,9 +252,22 @@ jobs:
       always() && !cancelled() && needs.source.result == 'success' &&
       needs.linux.result == 'success' &&
       (needs.integration.result == 'success' || github.event_name == 'pull_request')
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
+      - name: Require a GitHub hosted runner
+        shell: bash
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+
+      - name: Check Xcode 27.3
+        shell: bash
+        run: |
+          [[ "$RUNNER_ARCH" == ARM64 ]]
+          [[ "$(xcodebuild -version)" == $'Xcode 27.3\nBuild version 27C47' ]]
+          [[ "$(xcrun --sdk macosx --show-sdk-version)" == 27.3 ]]
+
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6
         with:
           repository: stephenlclarke/containerization

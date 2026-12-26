@@ -78,7 +78,7 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
     def test_package_refuses_non_hosted_or_non_arm64_runners_before_checkout(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
         setup = workflow.split("\n  package:\n", 1)[1].split("- name: Verify the release compiler", 1)[0]
-        self.assertIn("runs-on: macos-26\n", setup)
+        self.assertIn("runs-on: xcode-27\n", setup)
         self.assertIn("PACKAGING_ENVIRONMENT: ${{ runner.environment }}", setup)
         script = textwrap.dedent(setup.split("run: |\n", 1)[1]).strip()
         for platform, system, arch, accepted in (
@@ -3653,7 +3653,7 @@ github_cli() {{
         self.assertIn('downloads/${site}.tgz', workflow)
         self.assertIn("name: Build ${{ matrix.site }} DocC Site", workflow)
         self.assertIn("DOCS_SOURCE_REFERENCE: ${{ matrix.ref }}", workflow)
-        self.assertIn("runs-on: macos-26", workflow)
+        self.assertIn("runs-on: xcode-27", workflow)
         self.assertIn("      - build-sites", workflow)
         self.assertIn("merge-multiple: true", workflow)
         self.assertIn("Assemble DocC portal", workflow)

@@ -1,4 +1,5 @@
 self-hosted-runner:
   labels:
+    - xcode-27
     - container-compose-release
     - container-compose-current
