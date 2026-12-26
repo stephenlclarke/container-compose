@@ -30,8 +30,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const testTransactionID = "01234567-89ab-cdef-0123-456789abcdef"
-
 func TestInitializeCopiesMetadataLinksAndFiles(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -40,7 +38,7 @@ func TestInitializeCopiesMetadataLinksAndFiles(t *testing.T) {
 	mustMkdir(t, source, 0o750)
 	mustMkdir(t, destination, 0o700)
 	mustWrite(t, filepath.Join(source, "value.txt"), "volume-data\n", 0o640)
-	xattrName := "io.github.stephenlclarke.container-compose.test"
+	xattrName := "user.io.github.stephenlclarke.container-compose.test"
 	xattrValue := []byte("preserved")
 	if err := unix.Setxattr(filepath.Join(source, "value.txt"), xattrName, xattrValue, 0); err != nil {
 		t.Fatal(err)
@@ -126,8 +124,8 @@ func TestCopyExtendedAttributesReplacesInheritedAttributes(t *testing.T) {
 	destination := filepath.Join(root, "destination")
 	mustWrite(t, source, "source", 0o600)
 	mustWrite(t, destination, "destination", 0o600)
-	desiredName := "io.github.stephenlclarke.container-compose.desired"
-	inheritedName := "io.github.stephenlclarke.container-compose.inherited"
+	desiredName := "user.io.github.stephenlclarke.container-compose.desired"
+	inheritedName := "user.io.github.stephenlclarke.container-compose.inherited"
 	if err := unix.Setxattr(source, desiredName, []byte("desired"), 0); err != nil {
 		t.Fatal(err)
 	}
@@ -148,45 +146,6 @@ func TestCopyExtendedAttributesReplacesInheritedAttributes(t *testing.T) {
 	if _, exists := attributes[inheritedName]; exists {
 		t.Fatalf("inherited attribute survived replacement: %v", attributes)
 	}
-}
-
-func TestInitializePreservesSpecialPermissionBits(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	source := filepath.Join(root, "source")
-	destination := filepath.Join(root, "destination")
-	mustMkdir(t, source, 0o750)
-	mustMkdir(t, destination, 0o700)
-	executable := filepath.Join(source, "privileged")
-	mustWrite(t, executable, "executable\n", 0o750)
-	shared := filepath.Join(source, "shared")
-	mustMkdir(t, shared, 0o770)
-	if err := os.Chmod(source, 0o750|os.ModeSetgid); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(executable, 0o750|os.ModeSetuid|os.ModeSetgid); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(shared, 0o770|os.ModeSticky|os.ModeSetgid); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := initialize(source, destination, testTransactionID, t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	assertMode := func(path string, expected os.FileMode) {
-		t.Helper()
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if actual := preservedMode(info.Mode()); actual != expected {
-			t.Fatalf("unexpected mode for %s: got %v, want %v", path, actual, expected)
-		}
-	}
-	assertMode(destination, 0o750|os.ModeSetgid)
-	assertMode(filepath.Join(destination, "privileged"), 0o750|os.ModeSetuid|os.ModeSetgid)
-	assertMode(filepath.Join(destination, "shared"), 0o770|os.ModeSticky|os.ModeSetgid)
 }
 
 func TestInitializePreservesExistingDestination(t *testing.T) {
@@ -431,11 +390,7 @@ func symlinkPathWithName(t *testing.T, root, name, target string) string {
 
 func TestInitializePreservesAFailedStagedCopy(t *testing.T) {
 	t.Parallel()
-	root, err := os.MkdirTemp("/private/tmp", "volume-init-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := socketFixtureDir(t)
 	source := filepath.Join(root, "source")
 	destination := filepath.Join(root, "destination")
 	recovery := filepath.Join(root, "recovery")
@@ -865,7 +820,7 @@ func TestInitializeRecoversBeforeAcceptingMissingSource(t *testing.T) {
 	mustMkdir(t, recovery, 0o700)
 	lostAndFound := filepath.Join(destination, "lost+found")
 	mustMkdir(t, lostAndFound, 0o700)
-	recoveryXattr := "io.github.stephenlclarke.container-compose.recovery"
+	recoveryXattr := "user.io.github.stephenlclarke.container-compose.recovery"
 	if err := unix.Setxattr(destination, recoveryXattr, []byte("original"), 0); err != nil {
 		t.Fatal(err)
 	}
@@ -1041,7 +996,7 @@ func TestFilesystemFailuresRemainExplicit(t *testing.T) {
 	if err := copyExtendedAttributes(missing, occupied); err == nil {
 		t.Fatal("expected missing extended-attribute source failure")
 	}
-	if err := unix.Setxattr(occupied, "io.github.stephenlclarke.container-compose.test", []byte("value"), 0); err != nil {
+	if err := unix.Setxattr(occupied, "user.io.github.stephenlclarke.container-compose.test", []byte("value"), 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := copyExtendedAttributes(occupied, missing); err == nil {
@@ -1128,11 +1083,7 @@ func TestInitializeReportsUnreadableSourceAndDestination(t *testing.T) {
 }
 
 func TestCopyEntryPropagatesNestedFailure(t *testing.T) {
-	root, err := os.MkdirTemp("/private/tmp", "volume-init-nested-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := socketFixtureDir(t)
 	source := filepath.Join(root, "source")
 	destination := filepath.Join(root, "destination")
 	mustMkdir(t, source, 0o755)
@@ -1193,20 +1144,6 @@ type fileInfoWithoutSystemMetadata struct {
 
 func (fileInfoWithoutSystemMetadata) Sys() any {
 	return nil
-}
-
-func mustMkdir(t *testing.T, path string, mode os.FileMode) {
-	t.Helper()
-	if err := os.Mkdir(path, mode); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func mustWrite(t *testing.T, path, value string, mode os.FileMode) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(value), mode); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func mustJournalEntry(t *testing.T, path, name string) transactionJournalEntry {
