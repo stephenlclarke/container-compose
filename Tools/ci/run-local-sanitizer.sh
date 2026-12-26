@@ -58,7 +58,7 @@ if [[ -n "$ref" ]]; then
 fi
 status=0
 CONTAINER_COMPOSE_BUILD_PROFILE=enhanced SWIFT_TEST_RESULT_LOG="$log" \
-  SWIFT_TEST_REQUIRE_EXECUTED=1 SWIFT_TEST_ACCEPT_SIGNAL_13=0 SWIFT_TEST_ATTEMPTS=1 \
+  SWIFT_TEST_LOCAL_SANITIZER=1 SWIFT_TEST_REQUIRE_EXECUTED=1 SWIFT_TEST_ACCEPT_SIGNAL_13=0 SWIFT_TEST_ATTEMPTS=1 \
   Tools/ci/run-swift-test.sh swift test --scratch-path "$scratch" \
     --disable-automatic-resolution --sanitize="$sanitizer" --no-parallel || status=$?
 
