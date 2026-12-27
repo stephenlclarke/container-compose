@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+##===----------------------------------------------------------------------===##
+## Copyright © 2026 container-compose project authors.
+##
+## Licensed under the Apache License, Version 2.0 (the "License");
+## you may not use this file except in compliance with the License.
+## You may obtain a copy of the License at
+##
+##   https://www.apache.org/licenses/LICENSE-2.0
+##
+## Unless required by applicable law or agreed to in writing, software
+## distributed under the License is distributed on an "AS IS" BASIS,
+## WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+## See the License for the specific language governing permissions and
+## limitations under the License.
+##===----------------------------------------------------------------------===##
+
+"""Resolve Compose's pinned SDK and local overrides without modifying SwiftPM locks."""
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+import linux
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "Tools/static-sdk"))
+import consume
+import produce
+
+HOME = linux.CACHE
+PROFILE = HOME / "workspace.json"
+CACHE = HOME.parent / "sdk"
+ORDER = ("swift-dependencies", "container-engine-api", "containerization", "container")
+EDGES = {ORDER[0]: (), ORDER[1]: ORDER[:1], ORDER[2]: ORDER[:1], ORDER[3]: ORDER[:3]}
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as output:
+        json.dump(value, output, indent=2)
+        output.write("\n")
+    Path(output.name).replace(path)
+
+
+def source_key(path):
+    if not (path / "Package.swift").is_file() or not (path / "Sources").is_dir():
+        raise ValueError(f"Expected Swift package at {path}")
+    files = {}
+    for entry in ("Sources", "Plugins", "Package.swift", "Package.resolved"):
+        root = path / entry
+        for file in ([root] if not root.is_dir() else [root, *root.rglob("*")]):
+            if file.is_symlink():
+                raise ValueError(f"Source symlink requires a materialised snapshot: {file}")
+            if file.is_file():
+                files[str(file.relative_to(path))] = consume.sha(file)
+    return consume.fingerprint(files)
+
+
+def select(profile, args):
+    for name in args.reset or []:
+        profile.pop(name, None)
+    for kind in ("source", "artifact"):
+        for item in getattr(args, kind):
+            name, value = item.split("=", 1)
+            if name not in consume.FORKS or not value:
+                raise ValueError(f"Expected one of {consume.FORKS} and a path")
+            path = Path(value).resolve(strict=True)
+            if kind == "source":
+                source_key(path)
+            elif not path.is_file():
+                raise ValueError("Expected a local product manifest")
+            profile[name] = {kind: str(path)}
+    return profile
+
+
+def resolve(lock, profile):
+    products = {}
+    for name in ORDER:
+        pin = lock["layers"][name]
+        upstream = {dep: products[dep]["key"] for dep in EDGES[name]}
+        override = profile.get(name, {})
+        if "artifact" in override:
+            manifest = Path(override["artifact"])
+            record = read(manifest)
+            folder = (manifest.parent / record["directory"]).resolve(strict=True)
+            if (record["layer"] != name or record["toolchain"] != lock["toolchain"]
+                    or record["dependencies"] != upstream or not (folder / f"lib{name}.a").is_file()
+                    or consume.inventory(folder) != record["inventory"]):
+                raise ValueError(f"Incompatible or damaged local {name} library")
+            product = {"kind": "artifact", "key": record["inventory"], "directory": str(folder)}
+        elif "source" in override or any(products[dep]["kind"] != "locked" for dep in upstream):
+            source = override.get("source")
+            identity = source_key(Path(source)) if source else pin["target"]
+            key = consume.fingerprint([name, identity, upstream, lock["inputs"][name],
+                                       consume.sha(Path(__file__).with_name("layers.py")), consume.sha(Path(produce.__file__))])
+            product = {"kind": "source", "key": key, "source": source,
+                       "directory": str(HOME / "products" / key / name)}
+        else:
+            product = {"kind": "locked", "key": pin["inventory"], "directory": str(CACHE / pin["sha256"])}
+        products[name] = dict(product, dependencies=upstream)
+    return products
+
+
+def prepare(lock, sources, with_linux):
+    CACHE.mkdir(parents=True, exist_ok=True)
+    for name in ORDER:
+        consume.restore(name, lock["layers"][name], CACHE)
+    if sources:
+        subprocess.run(["/usr/bin/swift", "package", "--scratch-path", HOME / "pins",
+                        "--force-resolved-versions", "resolve"], cwd=ROOT, check=True)
+    if with_linux:
+        subprocess.run(["go", "mod", "download"], cwd=ROOT / "Tools/compose-normalizer", check=True)
+        linux.fetch()
+
+
+def ready(name, item):
+    directory = Path(item["directory"])
+    receipt = directory.parent / "receipt.json"
+    if item["kind"] == "source":
+        if not receipt.is_file():
+            return False
+        record = read(receipt)
+        if record["key"] != item["key"]:
+            return False
+        expected = record["inventory"]
+    else:
+        expected = item["key"]
+    return (directory.is_dir() and not directory.is_symlink()
+            and (directory / f"lib{name}.a").is_file() and consume.inventory(directory) == expected)
+
+
+def build(lock, products, profile, args):
+    missing = [key for key, item in products.items() if not ready(key, item)]
+    invalid = [key for key in missing if products[key]["kind"] != "source"]
+    if invalid:
+        raise ValueError(f"Missing or damaged {invalid}. Run stack fetch")
+    if missing:
+        import layers
+        layers.build(ROOT, HOME, products, missing, lock)
+    if resolve(lock, profile) != products or not all(ready(k, v) for k, v in products.items()):
+        raise ValueError("Input changed or invalid output. Repeat the build")
+    args.cache = CACHE
+    args.swift = "/usr/bin/swift"
+    args.flags = ["--jobs", "2", "--disable-automatic-resolution"]
+    args.scratch = HOME / "build"
+    args.output = HOME / "bin" / args.configuration / "compose"
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    directories = {name: Path(record["directory"]) for name, record in products.items()}
+    source = source_key(ROOT)
+    consume.build(args, lock, directories)
+    if source_key(ROOT) != source or resolve(lock, profile) != products:
+        raise ValueError("Checkout changed during build. Repeat the build")
+    print(args.output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("fetch", "use", "reset", "plan", "build", "test", "freeze"))
+    parser.add_argument("names", nargs="*")
+    parser.add_argument("--source", action="append", default=[], metavar="NAME=PATH")
+    parser.add_argument("--artifact", action="append", default=[], metavar="NAME=JSON")
+    parser.add_argument("--locked", action="store_true")
+    parser.add_argument("--linux", action="store_true")
+    parser.add_argument("--include-sources", action="store_true")
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--configuration", choices=("debug", "release"), default="debug")
+    args = parser.parse_args()
+    if args.locked and (args.source or args.artifact or args.action in ("reset", "use")):
+        parser.error("--locked cannot select or modify local products")
+    if args.action == "reset" and (args.source or args.artifact):
+        parser.error("reset takes only layer names")
+    if args.action == "use" and not (args.source or args.artifact):
+        parser.error("use needs at least one source or artefact")
+    if args.action == "fetch" and args.offline:
+        parser.error("fetch needs a connection")
+    if args.linux and args.action not in ("fetch", "test"):
+        parser.error("--linux is valid for fetch and test")
+    if args.action == "test" and args.linux:
+        if args.source or args.artifact or args.names:
+            parser.error("Linux qualification accepts only the normalizer in this checkout")
+        linux.start(offline=True)
+        linux.test(ROOT / "Tools/compose-normalizer", HOME / "reports")
+        return
+    if args.action not in ("reset", "fetch") and args.names not in ([], ["compose"]):
+        parser.error("Expected compose")
+    lock = read(consume.LOCK)
+    consume.validate(lock, ROOT, consume.toolchain())
+    if args.action == "fetch":
+        prepare(lock, args.include_sources, args.linux)
+        return
+    if args.offline:
+        os.environ.update(GIT_ALLOW_PROTOCOL="file", GOPROXY="off", GIT_TERMINAL_PROMPT="0")
+    profile = {} if args.locked or not PROFILE.exists() else read(PROFILE)
+    args.reset = (args.names or list(profile)) if args.action == "reset" else []
+    if set(args.reset) - set(consume.FORKS):
+        parser.error("Unknown layer to reset")
+    profile = select(profile, args)
+    products = resolve(lock, profile)
+    if args.action in ("use", "reset"):
+        write(PROFILE, profile)
+    if args.action in ("build", "test"):
+        build(lock, products, profile, args)
+        if args.action == "test":
+            subprocess.run([args.output, "--help"], check=True, stdout=subprocess.DEVNULL)
+        return
+    if args.action == "freeze":
+        if any(not ready(name, product) for name, product in products.items()):
+            raise ValueError("Build or restore missing products before freezing")
+        commits = {}
+        for name, path in {"compose": ROOT, **{k: Path(v["source"]) for k, v in profile.items()
+                                              if "source" in v}}.items():
+            if consume.read("git", "-C", path, "status", "--porcelain"):
+                raise ValueError(f"Dirty release input {name}")
+            commits[name] = consume.read("git", "-C", path, "rev-parse", "HEAD")
+        if any("artifact" in v for v in profile.values()):
+            raise ValueError("Cannot promote private binary overrides")
+        plan = {"commits": commits, "products": {k: v["key"] for k, v in products.items()},
+                "baseline": consume.sha(consume.LOCK)}
+        identity = consume.fingerprint(plan)
+        write(HOME / "sets" / f"{identity}.json", plan)
+        print(identity)
+        return
+    for name, item in products.items():
+        print(name, item["kind"], item["key"][:16], "cached" if ready(name, item) else "missing")
+
+
+if __name__ == "__main__":
+    try:
+        HOME.mkdir(parents=True, exist_ok=True)
+        with (HOME / "workspace.lock").open("a") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            main()
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"stack: {exc}")

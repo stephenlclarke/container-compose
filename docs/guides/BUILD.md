@@ -12,6 +12,45 @@ The [Container-family parity development cycle](../architecture/container-family
 
 `main` is the releasable integration branch in each repository. Use short-lived review branches for every human-authored change and land the sibling repositories through their own pull requests before promoting Compose. The sole pre-authorised automation exception is the release helper's fast-forwarded, release-generated `container` package-pin commit, required because Compose cannot resolve an unpublished immutable runtime revision. The helper signs a commit it creates, accepts exactly one commit on reviewed `container` main, requires the generated subject, permits only `Package.swift` and `Package.resolved`, runs that repository's `make check test`, verifies the remote exact head, and then subjects the assembled revisions to the complete local release gate before Compose promotion. Recovery verifies the trusted signature of every retained local candidate and applies exact subject and changed-file allowlists before reuse. It aborts on any other signature, diff, ancestry, or publication result. No feature, hand-written sibling source branch, ordinary checkpoint, or incomplete handoff uses this exception. Do not create long-lived integration or packaging branches.
 
+## Local SDK workspace
+
+Use the Apple silicon Mac for development. The client uses the signed Xcode
+compiler specified by the SDK lock. Select the matching Xcode installation
+before fetching. The first fetch needs GitHub CLI access to the forks. Use
+Python 3.11 or newer. Linux qualification also needs Lima and Go.
+
+```sh
+stack=Tools/stack/stack
+"$stack" fetch --include-sources --linux
+"$stack" plan compose --offline
+"$stack" use --source container-engine-api=../container-engine-api \
+  --source container=../container
+"$stack" test compose --offline
+"$stack" test --offline --linux
+"$stack" reset
+"$stack" plan compose --locked --offline
+```
+
+Omit `--linux` from the fetch for macOS work. A plain fetch restores the
+verified SDK layers. Add `--include-sources` for local development across
+packages. The client keeps selections, caches and build receipts under
+`~/Library/Caches/container-compose/stack`. Local changes to package sources
+and manifests affect the build key. The supported overrides are
+`container-engine-api`, `containerization` and `container`. Use
+`--artifact NAME=/absolute/path/to/receipt.json` to select a local library
+instead. A receipt identifies its sibling library directory, inventory,
+dependencies and compiler. A damaged layer or mismatched input stops the
+build. Local package graphs must remain compatible with the pinned SDK.
+
+`test compose` links the debug plugin and checks its command interface.
+Add `--configuration release` to change the build configuration. Use the
+runtime tests below for lifecycle coverage. `test --linux` runs the five Go
+packages in a private network namespace inside the dedicated `container-dev`
+VM. It copies vendored sources into the guest and returns a coverage profile
+and a receipt to `stack/reports`. No user home directory is mounted.
+`freeze` records a clean source plan in `stack/sets` and rejects private
+binary overrides. It does not publish a release.
+
 ## Requirements
 
 - Apple silicon Mac and macOS 26 for full runtime and parity validation.
