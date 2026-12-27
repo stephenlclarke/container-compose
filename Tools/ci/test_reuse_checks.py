@@ -185,6 +185,24 @@ class ReuseTests(unittest.TestCase):
             self.assertEqual(sum(f"Tools/{folder}/*.py" in line for line in makefile.splitlines()
                                  if "-m py_compile " in line), 1)
 
+    def test_reuse_survives_a_second_handoff_only_with_verified_reports(self):
+        for key in rc.FILES:
+            self.jobs[key]["conclusion"] = "skipped"
+        self.assertTrue(rc.FILES.keys().isdisjoint(self.select()))
+        steps = self.jobs["receipt"]["steps"]
+        for name in ("Verify successful checks for the tested tree",
+                     "Retain verified stock coverage for this run",
+                     "Retain verified enhanced coverage for this run"):
+            self.assertIn("- name: " + name, CI)
+            steps.append(dict(name=name, conclusion="success"))
+        self.assertTrue(rc.FILES.keys() <= self.select().keys())
+        self.jobs["stock"]["conclusion"] = "failure"
+        self.artifacts[2]["digest"] = "invalid"
+        self.assertTrue(rc.FILES.keys().isdisjoint(self.select()))
+        self.artifacts[2]["digest"] = "sha256:" + hashlib.sha256(self.data[1]).hexdigest()
+        steps[-1]["conclusion"] = "skipped"
+        self.assertNotIn("enhanced", self.select())
+
     def test_only_invalid_profile_reruns(self):
         self.artifacts[1]["expired"] = True
         self.assertEqual(set(self.select()), {"ci", "release", "enhanced", "source"})

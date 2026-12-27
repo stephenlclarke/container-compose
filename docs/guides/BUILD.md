@@ -489,7 +489,9 @@ and guide text, CI can reuse the direct main base's runtime reports.
 It reruns the source and tool checks. A missing or expired report, different runner class, failed step
 or digest mismatch requires fresh work. CI reads only the expected coverage
 files from verified archives. It never executes downloaded PR binaries.
-Coverage reports last seven days. Manual CI dispatch requests fresh checks.
+Coverage reports last seven days. A later merge can carry a verified report
+forward only when the earlier verification and report upload both succeeded.
+The next run checks the digest again. Manual CI dispatch requests fresh checks.
 Use **Re-run failed jobs** for a failed stage of an existing run.
 If a later enhanced test fails, the retry checks the previous attempt of
 that run for a successful static link and CLI version check on the same

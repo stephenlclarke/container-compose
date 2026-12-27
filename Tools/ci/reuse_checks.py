@@ -140,6 +140,18 @@ def reports(artifact, key, directory):
     return True
 
 
+def retained_profile(jobs, key):
+    """Only a completed verifier can pass a verified report on to the next merge."""
+    profile = [job for job in jobs if job["name"] == STEPS[key][0]]
+    if len(profile) != 1 or profile[0]["conclusion"] != "skipped":
+        return False
+    # inspect_run has already validated the unique classifier and its runner.
+    classifier = next(job for job in jobs if job["name"] == STEPS["receipt"][0])
+    required = {"Verify successful checks for the tested tree",
+                f"Retain verified {key} coverage for this run"}
+    return required <= {s["name"] for s in classifier["steps"] if s["conclusion"] == "success"}
+
+
 def inspect_run(run, tree, parents, directory, wanted, *, jobs=None):
     prefix = f"actions/runs/{int(run['id'])}"
     if jobs is None:
@@ -147,6 +159,7 @@ def inspect_run(run, tree, parents, directory, wanted, *, jobs=None):
     if not passed(jobs, run, "receipt"):
         return set()
     eligible = {key for key in wanted if passed(jobs, run, key)}
+    eligible.update(key for key in wanted & FILES.keys() if retained_profile(jobs, key))
     if not eligible:
         return set()
     artifacts = api(prefix + "/artifacts?per_page=100")["artifacts"]
