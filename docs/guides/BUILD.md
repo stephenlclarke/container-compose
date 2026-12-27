@@ -473,6 +473,26 @@ The dry run validates retained evidence but deliberately reads no token and perf
 
 Run `make upstream-divergence-report` before upstream handoff, runtime-stack promotion, or release review work. The report compares `container`, `containerization`, and `container-builder-shim` against their Apple upstream `main` refs, lists fork-only and upstream-only commit subjects, and checks whether Apple upstream can merge cleanly into the local checkout. Use `make upstream-divergence-check` when the review needs a hard failure, and `make upstream-divergence-release-check` before a stable release so an upstream-behind fork cannot be promoted.
 
+### Reuse successful checks
+
+The PR runs both runtime profiles with coverage when runtime validation is
+selected. A merge to main can use the successful source, tool, style and
+runtime checks for the exact Git tree tested on the same two parents.
+A tag can use evidence for the same main commit. Only successful runs in
+this repository started and rerun by the owner qualify. The workflow
+summary links each reused check to its original run.
+
+A change to the workflow, source, lock files or pinned toolchain changes
+the tree. A missing or expired report, different runner class, failed step
+or digest mismatch requires fresh work. CI reads only the expected coverage
+files from verified archives. It never executes downloaded PR binaries.
+Coverage reports last seven days. Manual CI dispatch requests fresh checks.
+Use **Re-run failed jobs** for a failed stage of an existing run.
+
+Documentation-only pushes validate documentation without starting either
+runtime or publishing a Current package. Main and tag scans keep their own
+commit identities. Signing and release verification remain separate.
+
 GitHub Actions checks the source, macOS runtime, formatting, SonarCloud results and Homebrew formula syntax. Package publication runs separately. Run the sanitizers locally. CodeQL also supports manual recovery for a published release. Both the full and documentation/formula-only paths
 publish the required `CI / Validate` result. The
 stable release helper runs `make release-gate` locally against the candidate

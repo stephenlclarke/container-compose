@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+##===----------------------------------------------------------------------===##
+## Copyright © 2026 container-compose project authors.
+##
+## Licensed under the Apache License, Version 2.0 (the "License");
+## you may not use this file except in compliance with the License.
+## You may obtain a copy of the License at
+##
+##   https://www.apache.org/licenses/LICENSE-2.0
+##
+## Unless required by applicable law or agreed to in writing, software
+## distributed under the License is distributed on an "AS IS" BASIS,
+## WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+## See the License for the specific language governing permissions and
+## limitations under the License.
+##===----------------------------------------------------------------------===##
+
+"""Test the evidence boundary for Compose CI without a running service."""
+
+import hashlib
+import io
+from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from Tools.ci import reuse_checks as rc
+
+TREE = "a" * 40
+BASE = "b" * 40
+HEAD = "c" * 40
+TESTED = "d" * 40
+MERGED = "e" * 40
+CI = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
+
+
+class ReuseTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.run_info = dict(id=42, status="completed", conclusion="success", head_sha=HEAD,
+                             event="pull_request", path=".github/workflows/ci.yml",
+                             actor=dict(login=rc.OWNER), triggering_actor=dict(login=rc.OWNER),
+                             head_commit=dict(id=HEAD, tree_id=TREE),
+                             repository=dict(full_name=rc.REPO), head_repository=dict(full_name=rc.REPO))
+        self.jobs = {}
+        for key, (name, *steps) in rc.STEPS.items():
+            self.jobs[key] = dict(name=name, run_id=42, head_sha=HEAD, status="completed",
+                                  conclusion="success", runner_name="GitHub Actions 1",
+                                  labels=["xcode-27" if key in rc.FILES else "ubuntu-24.04"],
+                                  steps=[dict(name=step, conclusion="success") for step in steps])
+        self.artifacts = [dict(name=f"tested-{TREE}-{TESTED}", expired=False)]
+        self.data = {}
+        self.commit = dict(tree=dict(sha=TREE), parents=[dict(sha=BASE), dict(sha=HEAD)])
+        for i, key in enumerate(rc.FILES):
+            self.artifacts.append(dict(id=i, expired=False, name=f"{key}-coverage-{TESTED}",
+                                       workflow_run=dict(id=42)))
+            self.archive(i, rc.FILES[key])
+
+    def archive(self, i, names):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            for name in names:
+                archive.writestr(name, "report")
+        data = out.getvalue()
+        self.data[i] = data
+        self.artifacts[i+1].update(size_in_bytes=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest())
+
+    def api(self, path, raw=False):
+        if path.startswith("actions/workflows/"):
+            return dict(workflow_runs=[self.run_info])
+        if path.startswith("actions/runs/42/jobs?filter=latest"):
+            return dict(jobs=list(self.jobs.values()))
+        if path.startswith("actions/runs/42/artifacts"):
+            return dict(artifacts=self.artifacts)
+        if path == f"git/commits/{TESTED}":
+            return self.commit
+        if raw:
+            return self.data[int(path.split("/")[-2])]
+        raise AssertionError(path)
+
+    def select(self, tag=False):
+        with patch.object(rc, "api", self.api):
+            return rc.select("ci", MERGED, TREE, [BASE, HEAD], self.folder, tag)
+
+    def test_exact_merge_and_independent_jobs(self):
+        self.assertEqual(set(self.select()), {"ci", "release", "stock", "enhanced", "source"})
+        self.assertEqual((self.folder / "stock/stock.xml").read_text(), "report")
+        self.jobs["ci"]["conclusion"] = "skipped"
+        self.jobs["enhanced"]["steps"][-1]["conclusion"] = "skipped"
+        self.assertEqual(set(self.select()), {"release", "stock", "source"})
+
+    def test_only_trusted_successful_runs(self):
+        original = self.run_info
+        for change in (dict(actor=dict(login="fork")), dict(triggering_actor=dict(login="fork")),
+                       dict(head_repository=dict(full_name="other/repo")), dict(status="in_progress"),
+                       dict(head_commit=dict(id=HEAD, tree_id=BASE)), dict(head_sha=BASE),
+                       dict(event="push"), dict(path="other"), dict(conclusion="failure")):
+            with self.subTest(change=change):
+                self.run_info = dict(original, **change)
+                self.assertEqual(self.select(), {})
+
+    def test_wrong_merge_base_or_tree_or_missing_receipt(self):
+        self.commit["tree"]["sha"] = HEAD
+        self.assertEqual(self.select(), {})
+        self.commit["tree"]["sha"] = TREE
+        self.commit["parents"].reverse()
+        self.assertEqual(self.select(), {})
+        self.commit["parents"].reverse()
+        self.artifacts.pop(0)
+        self.assertEqual(self.select(), {})
+
+    def test_old_or_incomplete_job_is_rejected(self):
+        for change in (dict(status="queued"), dict(conclusion="cancelled"), dict(run_id=43),
+                       dict(head_sha=BASE), dict(steps=[]), dict(labels=["self-hosted"]),
+                       dict(runner_name="local")):
+            self.assertFalse(rc.passed([dict(self.jobs["stock"], **change)], self.run_info, "stock"))
+
+    def test_only_invalid_profile_reruns(self):
+        self.artifacts[1]["expired"] = True
+        self.assertEqual(set(self.select()), {"ci", "release", "enhanced", "source"})
+        self.artifacts[1]["expired"] = False
+        self.artifacts[1]["digest"] = "wrong"
+        self.assertNotIn("stock", self.select())
+        self.archive(0, ["stock.xml", "../payload"])
+        self.assertNotIn("stock", self.select())
+        self.assertFalse((self.folder / "payload").exists())
+        self.archive(1, ["coverage.xml"])
+        self.assertNotIn("enhanced", self.select())
+
+    def test_tag_accepts_exact_main_without_reusing_the_scanner(self):
+        self.run_info.update(event="push", head_branch="main", head_sha=MERGED,
+                             head_commit=dict(id=MERGED, tree_id=TREE))
+        for job in self.jobs.values():
+            job["head_sha"] = MERGED
+        for artifact in self.artifacts:
+            artifact["name"] = artifact["name"].replace(TESTED, MERGED)
+        self.assertEqual(set(self.select(True)), {"ci", "release", "source", "stock", "enhanced"})
+        self.run_info["head_branch"] = "untrusted"
+        self.assertEqual(self.select(True), {})
+
+    def test_unverified_skips_never_pass_validation(self):
+        job = CI.split("  validate:\n", 1)[1].split("  validate-lightweight:", 1)[0]
+        script = textwrap.dedent(job.split("        run: |\n", 1)[1])
+        env = dict(SOURCE_CHECKS_RESULT="skipped", STOCK_RUNTIME_RESULT="skipped",
+                   TOOLS_SELECTED="true", TOOL_TESTS_RESULT="skipped", RUNTIME_SELECTED="true",
+                   VALIDATE_RUNTIME_RESULT="success", RESOLVE_CANONICAL_MAIN_RESULT="success",
+                   STOCK_VERIFIED="true", TOOLS_VERIFIED="true", SOURCE_VERIFIED="true")
+        def succeeds(**updates):
+            result = subprocess.run(["/bin/bash", "-c", script], env=dict(env, **updates),
+                                    capture_output=True, check=False)
+            return result.returncode == 0
+        self.assertTrue(succeeds())
+        for key in ("SOURCE_VERIFIED", "STOCK_VERIFIED", "TOOLS_VERIFIED"):
+            self.assertFalse(succeeds(**{key: "false"}))
+        for key in ("SOURCE_CHECKS_RESULT", "STOCK_RUNTIME_RESULT", "TOOL_TESTS_RESULT",
+                    "VALIDATE_RUNTIME_RESULT", "RESOLVE_CANONICAL_MAIN_RESULT"):
+            self.assertFalse(succeeds(**{key: "failure"}))
+
+    def test_workflow_records_both_profiles_and_uses_dynamic_matrix(self):
+        self.assertIn("fromJSON(needs.changes.outputs.matrix)", CI)
+        self.assertIn("needs.enhanced_runtime.result == 'skipped' && needs.changes.outputs.enhanced == 'true'", CI)
+        self.assertNotIn("make test cli-smoke-built", CI)
+        for key, (_, *steps) in rc.STEPS.items():
+            if key != "style":
+                for step in steps:
+                    self.assertIn("- name: " + step, CI)

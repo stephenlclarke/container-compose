@@ -49,7 +49,7 @@ concurrency:
 jobs:
   formula:
     name: Formula Template
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout container-compose
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -60,7 +60,9 @@ jobs:
           set -euo pipefail
           ruby -c Tools/release/container-compose.rb.in
 
+      # Normal CI already discovers this test in the release tool suite.
       - name: Validate formula update helper
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
