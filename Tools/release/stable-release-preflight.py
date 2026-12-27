@@ -22,10 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
-
-
-CURRENT_SOAK = timedelta(days=7)
+from datetime import datetime, timezone
 
 
 @dataclass(frozen=True)
@@ -54,7 +51,7 @@ def decide(
     latest_stable_sha: str,
     now: datetime,
 ) -> StableReleaseDecision:
-    """Require a soaked Current build and source newer than the stable tag."""
+    """Require a verified Current build and source newer than the stable tag."""
 
     if not main_sha or not current_sha:
         raise ValueError("main and current SHAs are required")
@@ -68,17 +65,10 @@ def decide(
             "Current build does not point at the main head.",
             age_seconds,
         )
-    if age_seconds < 0:
+    if current_built_at > now:
         return StableReleaseDecision(
             False,
             "Current build publication time is in the future.",
-            age_seconds,
-        )
-    if age_seconds < int(CURRENT_SOAK.total_seconds()):
-        remaining = int(CURRENT_SOAK.total_seconds()) - age_seconds
-        return StableReleaseDecision(
-            False,
-            f"Current build has not completed its seven-day soak ({remaining}s remaining).",
             age_seconds,
         )
     if latest_stable_sha and latest_stable_sha == main_sha:
@@ -89,7 +79,7 @@ def decide(
         )
     return StableReleaseDecision(
         True,
-        "Current build is soaked and contains source newer than the latest stable release.",
+        "Current build contains source newer than the latest stable release.",
         age_seconds,
     )
 

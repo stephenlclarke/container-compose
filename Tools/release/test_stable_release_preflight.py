@@ -36,7 +36,7 @@ def load_module():
 
 
 class StableReleasePreflightTests(unittest.TestCase):
-    """The scheduler only starts a mature, changed Current build."""
+    """The scheduler only starts a verified, changed Current build."""
 
     now = datetime(2026, 7, 14, 9, 17, tzinfo=timezone.utc)
 
@@ -52,7 +52,7 @@ class StableReleasePreflightTests(unittest.TestCase):
         values.update(overrides)
         return module.decide(**values)
 
-    def test_allows_a_soaked_current_build_with_new_source(self) -> None:
+    def test_allows_an_older_current_build_with_new_source(self) -> None:
         decision = self.decide()
 
         self.assertTrue(decision.should_release)
@@ -64,11 +64,11 @@ class StableReleasePreflightTests(unittest.TestCase):
         self.assertFalse(decision.should_release)
         self.assertIn("does not point", decision.reason)
 
-    def test_rejects_an_unsoaked_current_build(self) -> None:
-        decision = self.decide(current_built_at=self.now - timedelta(days=6))
+    def test_allows_a_freshly_verified_build_immediately(self) -> None:
+        decision = self.decide(current_built_at=self.now)
 
-        self.assertFalse(decision.should_release)
-        self.assertIn("seven-day soak", decision.reason)
+        self.assertTrue(decision.should_release)
+        self.assertEqual(decision.current_age_seconds, 0)
 
     def test_rejects_source_already_released_as_stable(self) -> None:
         decision = self.decide(latest_stable_sha="a" * 40)

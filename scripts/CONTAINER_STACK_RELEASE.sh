@@ -124,17 +124,9 @@ Environment:
       solo-maintainer review requirement. Use "strict" to fail instead.
 
   CONTAINER_STACK_RELEASE_INTENT=milestone|maintenance|security
-      Required for a new stable release. milestone requires the current build
-      to have soaked for at least seven days. maintenance is a manual --+
-      patch promotion for a documented operational fix. security bypasses only
-      that soak after CONTAINER_STACK_SECURITY_REASON records the advisory or
-      incident.
-
-  CONTAINER_STACK_MILESTONE_SOAK_OVERRIDE_REASON
-      Exceptional milestone-only override for the seven-day Current soak. It
-      must record the explicit maintainer authorization and rationale. It does
-      not bypass Current source identity, package provenance, local or hosted
-      release gates, signed-tag verification, or paired Homebrew verification.
+      Required for a new stable release. A milestone can proceed as soon as
+      Current is verified. Use maintenance with --+ for an operational fix.
+      Security releases require an advisory or incident reference.
 
   CONTAINER_STACK_MAINTENANCE_REASON
       Required when CONTAINER_STACK_RELEASE_INTENT=maintenance. Record the
@@ -321,14 +313,12 @@ ASYNC_HANDOFF_OUTPUT="${CONTAINER_STACK_RELEASE_ASYNC_HANDOFF_OUTPUT:-}"
 RELEASE_INTENT="${CONTAINER_STACK_RELEASE_INTENT:-}"
 SECURITY_REASON="${CONTAINER_STACK_SECURITY_REASON:-}"
 MAINTENANCE_REASON="${CONTAINER_STACK_MAINTENANCE_REASON:-}"
-MILESTONE_SOAK_OVERRIDE_REASON="${CONTAINER_STACK_MILESTONE_SOAK_OVERRIDE_REASON:-}"
 RECOVERED_UNPUBLISHED_RELEASE_BASE=""
 RELEASE_CONTROLLER_RESTART_REQUIRED=0
 RELEASE_BOOTSTRAP_HEAD=""
 CURRENT_INIT_IMAGE_AUTHORITY_ROOT=""
 CURRENT_INIT_IMAGE_AUTHORITY_RELEASED=0
 RELEASE_INIT_AUTHORITY_CACHE_ROOT="${CONTAINER_STACK_RELEASE_INIT_AUTHORITY_CACHE_ROOT:-${RELEASE_RETAINED_ROOT}/release/authorities}"
-readonly STABLE_CURRENT_SOAK_SECONDS=604800
 HOMEBREW_TAP_REPO="${ROOT}/homebrew-tap"
 REPOS=(
   "container-builder-shim"
@@ -597,10 +587,6 @@ ensure_release_intent() {
       ;;
   esac
 
-  if [[ -n "${MILESTONE_SOAK_OVERRIDE_REASON}" && "${RELEASE_INTENT}" != "milestone" ]]; then
-    printf 'CONTAINER_STACK_MILESTONE_SOAK_OVERRIDE_REASON supports only milestone releases\n' >&2
-    exit 2
-  fi
 }
 
 # Return the immutable Current tag for one exact source commit.
@@ -672,16 +658,13 @@ ensure_current_release_source_identity() {
 }
 
 # Require the nearest immutable Current build to identify the same source as local main.
-# Milestone releases additionally require a seven-day soak unless an explicit,
-# documented milestone-only override is supplied. Maintenance and security
-# releases retain the source-identity check but may bypass that waiting period.
 ensure_current_build_release_readiness() {
   local path repository current_commit current_tag current_release current_runs
   local container_formula compose_formula current_built_at
   path="$(repo_path "${COMPOSE_REPO}")"
 
   if [[ "${EXECUTE}" != "1" ]]; then
-    printf 'would verify current tag targets container-compose main and has the required soak\n'
+    printf 'would verify current tag targets container-compose main and the package is verified\n'
     return 0
   fi
 
@@ -716,24 +699,14 @@ ensure_current_build_release_readiness() {
     exit 1
   fi
 
-  if [[ "${RELEASE_INTENT}" == "milestone" && -z "${MILESTONE_SOAK_OVERRIDE_REASON}" ]]; then
-    python3 - "${current_built_at}" "${STABLE_CURRENT_SOAK_SECONDS}" <<'PY'
+  python3 - "${current_built_at}" <<'PYTHON'
 from datetime import datetime, timezone
 import sys
 
-current_built_at = datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
-minimum = int(sys.argv[2])
-age = int((datetime.now(timezone.utc) - current_built_at).total_seconds())
-if age < minimum:
-    remaining = minimum - age
-    raise SystemExit(
-        f"current build has soaked for {age}s; milestone releases require {minimum}s "
-        f"({remaining}s remaining). Use a documented security release only for an advisory or incident."
-    )
-PY
-  elif [[ "${RELEASE_INTENT}" == "milestone" ]]; then
-    printf 'milestone Current soak override accepted: %s\n' "${MILESTONE_SOAK_OVERRIDE_REASON}"
-  fi
+completed = datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
+if completed > datetime.now(timezone.utc):
+    raise SystemExit("Current build completion time is in the future")
+PYTHON
 }
 
 # Advance one clean retained sibling checkout to the canonical fork main. A
@@ -7702,10 +7675,9 @@ plan() {
 Process:
   1. Keep main as the releasable integration branch.
   2. Current builds publish from every green main commit.
-  3. For a stable release, use RELEASE_INTENT=milestone after a seven-day current
-     soak (or an explicit documented milestone soak override), RELEASE_INTENT=
-     maintenance with --+ and a documented operational reason, or RELEASE_INTENT=
-     security with an advisory or incident reference.
+  3. For a stable release, use RELEASE_INTENT=milestone once Current is verified,
+     maintenance with --+ and a documented operational reason, or security
+     with an advisory or incident reference.
   4. The release mode resolves VERSION_SELECTOR from the latest semantic tag,
      requires reviewed sibling mains and Apple-upstream alignment, bumps
      container-compose on main when needed, promotes container-compose through

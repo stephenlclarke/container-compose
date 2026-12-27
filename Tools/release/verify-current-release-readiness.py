@@ -182,10 +182,10 @@ def verify(payload: dict[str, Any], *, repository: str, tag: str, sha: str) -> s
             )
     if not successful_run_times:
         raise ReadinessError("no successful exact-head Prebuilt Binaries authority exists")
-    soak_started_at, soak_start_time = max(successful_run_times, key=lambda item: item[1])
-    if soak_start_time < publication_time:
+    completed_at, completion_time = max(successful_run_times, key=lambda item: item[1])
+    if completion_time < publication_time:
         raise ReadinessError("successful package run completed before Current was published")
-    return soak_started_at
+    return completed_at
 
 
 def main() -> int:

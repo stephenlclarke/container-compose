@@ -46,7 +46,6 @@ class UnattendedReleaseRequestTests(unittest.TestCase):
             "intent": "milestone",
             "selector": "auto",
             "reason": "",
-            "soak_override_reason": "",
         }
         values.update(overrides)
         return module.validate_request(**values)
@@ -57,13 +56,8 @@ class UnattendedReleaseRequestTests(unittest.TestCase):
         self.assertEqual(request.intent, "milestone")
         self.assertEqual(request.selector, "auto")
 
-    def test_manual_milestone_accepts_exact_version_and_soak_override(self) -> None:
-        request = self.validate(
-            selector="1.2.3", soak_override_reason="authorised baseline"
-        )
-
-        self.assertEqual(request.selector, "1.2.3")
-        self.assertEqual(request.soak_override_reason, "authorised baseline")
+    def test_manual_milestone_accepts_exact_version(self) -> None:
+        self.assertEqual(self.validate(selector="1.2.3").selector, "1.2.3")
 
     def test_maintenance_maps_reason_to_controller_variable(self) -> None:
         request = self.validate(
@@ -135,10 +129,6 @@ class UnattendedReleaseRequestTests(unittest.TestCase):
                 ValueError, "require a reason"
             ):
                 self.validate(intent="maintenance", selector="--+", reason=reason)
-        request = self.validate(
-            selector="1.2.3", soak_override_reason="  authorised baseline  "
-        )
-        self.assertEqual(request.soak_override_reason, "authorised baseline")
 
     def test_rejects_reason_output_injection(self) -> None:
         for reason in ("a\nb", "a\x7fb", "a\u2028b"):
@@ -152,15 +142,8 @@ class UnattendedReleaseRequestTests(unittest.TestCase):
             self.validate(intent="maintenance", selector="--+", reason="a" * 513)
 
     def test_rejects_reason_in_the_wrong_policy_field(self) -> None:
-        with self.assertRaisesRegex(ValueError, "soak override field"):
+        with self.assertRaisesRegex(ValueError, "do not accept an operational reason"):
             self.validate(reason="wrong field")
-        with self.assertRaisesRegex(ValueError, "only milestone"):
-            self.validate(
-                intent="maintenance",
-                selector="--+",
-                reason="repair",
-                soak_override_reason="wrong field",
-            )
 
 
 if __name__ == "__main__":

@@ -93,7 +93,7 @@ class VerifyCurrentReleaseReadinessTests(unittest.TestCase):
     def test_accepts_the_complete_exact_authority(self) -> None:
         self.assertEqual(self.verify(self.payload()), "2026-09-11T20:10:00Z")
 
-    def test_soak_uses_selected_package_run_not_old_draft_asset_or_later_noop(self) -> None:
+    def test_readiness_uses_selected_package_run_not_old_draft_asset_or_later_noop(self) -> None:
         payload = self.payload()
         for asset in payload["release"]["assets"]:
             asset["updated_at"] = "2026-09-01T00:00:00Z"
