@@ -9,14 +9,14 @@
     "sdk": "b57cfc491bdb4fd38c1c044fa558b2578fb560d630219a82f76b9b181f45789c",
     "architecture": "arm64"
   },
-  "manifest": "56c9a95285af64ebc4ae84493634f22d27e30949ccc22e89678ffbdeaabc759d",
-  "resolved": "0580bc39d69c813e15faacc3f17f2690a1774a57eeca49dd77cbb6d3ac9f1bb2",
+  "manifest": "88c3bfa0a511db94485c399e005c79c0c872afb4c54f82fdab65fe8edd2f1cbd",
+  "resolved": "3ff4420d300945964592b330837c3524793f43f5b9cad63cecce6a881c97c79e",
   "layers": {
     "container": {
-      "tag": "compose-sdk-container-9562e7d71e25c0e9bfbf",
-      "sha256": "9562e7d71e25c0e9bfbf6a691b21ff2ba5c7fc8d5ef6acf1915ab65d5c0f7d6a",
-      "inventory": "fac299528054b64de1398bb040bf6fd5e55655f3713cf6b014bfe6523330774f",
-      "target": "b0c0c4019c185d283ebd6e71d077611987955001"
+      "tag": "compose-sdk-container-ab9c21cdc84af8b90324",
+      "sha256": "ab9c21cdc84af8b903240e3dade9126d98fcb25afe8c1f07384cb95409766a4a",
+      "inventory": "b00f1c682f59d787096e1668fa7c84768e1b0bc3b372c06fe1181f2c38050de3",
+      "target": "b6661f08e3ed54aa5c6e615e7c81c1b5f623b3ac"
     },
     "containerization": {
       "tag": "compose-sdk-containerization-4e24e6308850deef9fab",
@@ -38,7 +38,7 @@
     }
   },
   "inputs": {
-    "container": "cbbd4703cfdbe7fdddc2511a1b3c3b009acd445e6c89ccfee3074b2495fa0543",
+    "container": "10564d75cbc3a65b48b57ca521890fca5c917e61b8204bb939ab7fe5c2fb8c59",
     "containerization": "5403e5ffbf672bc174736bde9e1b5a1ccb420186565840f415728162a566be92",
     "container-engine-api": "f956a6d60ebeef9c8e438f8c0ad2cf4d7d904c3afcf3928801019a117d76ca62",
     "swift-dependencies": "43703ab8bb1663aa4ef39f6b7632919fdab1e788b4819d4c8770a453b15a6227"

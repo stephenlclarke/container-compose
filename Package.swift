@@ -40,7 +40,7 @@ let containerDependency: Package.Dependency = {
     return enhancedRuntime
         ? .package(
             url: "https://github.com/stephenlclarke/container.git",
-            revision: "b0c0c4019c185d283ebd6e71d077611987955001",
+            revision: "b6661f08e3ed54aa5c6e615e7c81c1b5f623b3ac",
         )
         : .package(url: "https://github.com/apple/container.git", exact: "1.4.1")
 }()
