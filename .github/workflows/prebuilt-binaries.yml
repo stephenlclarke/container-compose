@@ -623,7 +623,7 @@ jobs:
           [[ "$(git -C release-tools rev-parse HEAD)" == \
             "${RELEASE_CONTROL_SHA}" ]]
 
-      - name: Require Current host and builder pins to match fork mains
+      - name: Verify Current host and published builder pins
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -638,11 +638,23 @@ jobs:
               '.components[$component].repository' Tools/release/stack-refs.json)"
             pinned_ref="$(jq -er --arg component "${component}" \
               '.components[$component].ref' Tools/release/stack-refs.json)"
-            main_ref="$(gh api "repos/${repository}/commits/main" --jq '.sha')"
+            if [[ "$component" == container-builder-shim ]]; then
+              lock=Tools/release/stack-refs.json
+              image=$(jq -er '.components["container-builder-shim"].image.tag' "$lock")
+              [[ $repository == stephenlclarke/container-builder-shim ]]
+              [[ $image =~ ^current-([0-9]+)-([a-f0-9]{12})$ && ${BASH_REMATCH[2]} == "${pinned_ref:0:12}" ]]
+              main_ref=$(gh api "repos/$repository/git/ref/tags/builder-$image" --jq '.object.sha')
+              curl -fsSL --retry 3 "https://github.com/$repository/releases/download/builder-$image/container-builder-shim-current-image.json" |
+                jq -e --slurpfile stack "$lock" '
+                  $stack[0].components["container-builder-shim"] as $pin |
+                  .source == {repository:$pin.repository,ref:$pin.ref} and .image == $pin.image'
+            else
+              main_ref="$(gh api "repos/${repository}/commits/main" --jq '.sha')"
+            fi
             if [[ ! "${pinned_ref}" =~ ^[0-9a-f]{40}$ ||
                   ! "${main_ref}" =~ ^[0-9a-f]{40}$ ||
                   "${pinned_ref}" != "${main_ref}" ]]; then
-              printf 'Current stack uses %s %s, but fork main is %s; update the stack pin before packaging\n' \
+              printf 'Current stack uses %s %s, but the release reference is %s; update the stack pin before packaging\n' \
                 "${component}" "${pinned_ref:-missing}" "${main_ref:-missing}" >&2
               exit 1
             fi
@@ -1807,6 +1819,9 @@ jobs:
               authority=refs/heads/main
               if [[ "$component" == containerization ]]; then
                 authority="refs/tags/guest-runtime-$pinned_ref"
+              elif [[ "$component" == container-builder-shim ]]; then
+                image=$(jq -er '.components["container-builder-shim"].image.tag' container-compose/Tools/release/stack-refs.json)
+                authority="refs/tags/builder-$image"
               fi
               main_ref="$(
                 git ls-remote --refs "https://github.com/${repository}.git" "$authority" \
@@ -1948,8 +1963,6 @@ jobs:
             --commit "${PUBLISH_SHA}"
             --release-kind "${quality_release_kind}"
             --sonarqube-only
-            --badge-snapshot-id "${PUBLISH_SHA}"
-            --verify-static-badges
           )
           if [[ "${quality_release_kind}" == "stable" ]]; then
             quality_snapshot_args+=(--allow-expired-sonarqube-metrics)
@@ -2246,6 +2259,9 @@ jobs:
               authority=refs/heads/main
               if [[ "$component" == containerization ]]; then
                 authority="refs/tags/guest-runtime-$expected"
+              elif [[ "$component" == container-builder-shim ]]; then
+                image=$(jq -er '.components["container-builder-shim"].image.tag' container-compose/Tools/release/stack-refs.json)
+                authority="refs/tags/builder-$image"
               fi
               current="$(
                 git ls-remote --refs "https://github.com/${repository}.git" \

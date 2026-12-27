@@ -2486,7 +2486,7 @@ github_cli() {{
         self.assertIn("name: Fail-Fast Release Configuration", workflow)
         self.assertIn("name: Checkout immutable release control tools", fail_fast)
         self.assertIn("ref: ${{ github.sha }}", fail_fast)
-        self.assertIn("name: Require Current host and builder pins to match fork mains", fail_fast)
+        self.assertIn("name: Verify Current host and published builder pins", fail_fast)
         self.assertIn("name: Require exact Current VM-init authority", fail_fast)
         self.assertIn("name: Require the pinned Container runtime release", fail_fast)
         self.assertIn("--check-metadata Package.resolved", fail_fast)
@@ -2520,7 +2520,7 @@ github_cli() {{
             fail_fast,
         )
         self.assertLess(
-            fail_fast.index("name: Require Current host and builder pins to match fork mains"),
+            fail_fast.index("name: Verify Current host and published builder pins"),
             fail_fast.index("name: Require a writable Homebrew promotion token"),
         )
         self.assertIn(
@@ -2544,6 +2544,9 @@ github_cli() {{
             freshness,
         )
         self.assertIn('authority="refs/tags/guest-runtime-$pinned_ref"', freshness)
+        self.assertIn('.image == $pin.image', fail_fast)
+        self.assertIn('git/ref/tags/builder-$image', fail_fast)
+        self.assertEqual(workflow.count('authority="refs/tags/builder-$image"'), 2)
         self.assertIn('ls-remote --refs "https://github.com/${repository}.git" "$authority"', freshness)
         self.assertIn("Skipping stale Current stack", freshness)
         self.assertIn("publish=false", freshness)

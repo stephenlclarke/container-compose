@@ -662,9 +662,10 @@ content-addressed Current prereleases. Homebrew users without `-current` always
 use the newly promoted stable formula pair; opted-in users continue to use the
 Current pair selected atomically by its two formulae.
 
-Each package note begins with a quality snapshot for its exact commit. Stable and Current releases contain the eleven exact-commit SonarQube metrics and do not query or display release-only CodeQL evidence. The controller emits the applicable metrics as individual static Shields-compatible badges and uploads the same set as one self-contained SVG evidence asset.
-
-Every publication uses a unique static delivery key and Shields' maximum supported five-day cache lifetime, so a successfully verified static badge is not needlessly re-fetched through GitHub's image proxy while the release remains current. The controller asks GitHub to render the exact release Markdown, fetches every resulting GitHub-proxied image, and parses every payload as SVG before publication can continue. A badge-host, GitHub image-proxy, SonarCloud, or GitHub Actions authority-query failure blocks either lane rather than producing an unverified or broken note. Both publish-context resolution and quality-snapshot capture retry transient GitHub `429` and `5xx` responses twelve times; exhaustion fails the package workflow visibly instead of reporting a successful skip and leaving Current stale. The workflow-run gate also retries the short GitHub jobs-API window in which a completed CI run can still expose a null aggregate `Validate` conclusion, and it publishes only after every relevant conclusion is populated and the normal success-or-intentional-skip policy passes.
+Each release records the eleven exact-commit SonarQube measures as a table
+and a self-contained SVG. The controller checks the SVG against the measured
+values before upload. It does not depend on external badge services or an
+image proxy. Live workflow badges in the README track only `main`.
 
 A Current package accepts only an exact-main successful CI run with a passed SonarQube scan and retained per-metric history, whether that CI was triggered by a push or by an explicit full-validation dispatch. It waits within the configured quality-evidence window for the exact analysis and all required metrics to finish indexing. Documentation-only pull requests may skip the runtime lanes before merge, but protected `main` still establishes full runtime and SonarQube authority and publishes a content-addressed Current candidate for that exact repository revision.
 
