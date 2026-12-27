@@ -17,21 +17,10 @@
 name: Homebrew
 
 on:
+  # PR CI renders and checks the formula in its release tool suite.
   push:
     branches:
       - main
-    paths:
-      - "Tools/release/container-compose.rb.in"
-      - "Tools/release/update-homebrew-formula.py"
-      - "Tools/release/test_update_homebrew_formula.py"
-      - ".github/workflows/homebrew.yml"
-  pull_request:
-    branches:
-      - main
-    types:
-      - opened
-      - synchronize
-      - reopened
     paths:
       - "Tools/release/container-compose.rb.in"
       - "Tools/release/update-homebrew-formula.py"

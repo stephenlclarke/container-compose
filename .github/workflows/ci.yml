@@ -180,6 +180,10 @@ jobs:
           path: container-compose
           fetch-depth: 0
 
+      - name: Check README layout
+        working-directory: container-compose
+        run: python3 .github/scripts/check-readme.py
+
       - name: Resolve container ref
         id: container-ref
         shell: bash
@@ -1168,6 +1172,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+
+      - name: Check README layout
+        if: needs.changes.outputs.markdown_verified != 'true'
+        run: python3 .github/scripts/check-readme.py
 
       - name: Install Markdown lint
         if: needs.changes.outputs.markdown_verified != 'true'

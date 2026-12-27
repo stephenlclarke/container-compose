@@ -110,6 +110,14 @@ class ReuseTests(unittest.TestCase):
             self.assertIn("- name: " + rc.STEPS[key][1] + "\n", CI)
             self.assertIn(f"needs.changes.outputs.{key}_verified != 'true'", CI)
 
+    def test_readme_check_is_required_in_both_paths(self):
+        self.assertEqual(CI.count("run: python3 .github/scripts/check-readme.py"), 2)
+        for key in ("source", "markdown"):
+            self.assertIn("Check README layout", rc.STEPS[key])
+            self.jobs[key]["steps"][-1]["conclusion"] = "skipped"
+            self.assertFalse(rc.passed([self.jobs[key], dict(self.jobs["handoff"], conclusion="skipped")],
+                                       self.run_info, key))
+
     def test_squash_still_requires_one_exact_merged_pr_and_tested_parents(self):
         pr = dict(merged_at="time", merge_commit_sha=MERGED, user=dict(login=rc.OWNER),
                   head=dict(sha=HEAD, repo=dict(full_name=rc.REPO)),
