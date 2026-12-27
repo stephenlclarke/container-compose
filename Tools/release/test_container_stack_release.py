@@ -2918,7 +2918,7 @@ github_cli() {{
             "- name: Materialize exact Current VM-init authority"
         )
         materialize_end = workflow.index(
-            "# The Makefile passes these sibling checkouts"
+            "- name: Set up Go", materialize_start
         )
         materialize = workflow[materialize_start:materialize_end]
         self.assertIn("releases/download/guest-runtime-${CONTAINERIZATION_REF}", materialize)

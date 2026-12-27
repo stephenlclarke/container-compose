@@ -50,14 +50,29 @@ def read(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
 
 
+def compiler_digest(compiler, architecture):
+    # Xcode can install a universal or a single-architecture Swift frontend.
+    # Pin exactly the executable slice used to build the libraries.
+    architectures = read("xcrun", "lipo", "-archs", compiler).split()
+    if architecture not in architectures:
+        raise ValueError(f"compiler lacks {architecture} slice")
+    if len(architectures) == 1:
+        return sha(compiler)
+    with tempfile.TemporaryDirectory() as directory:
+        selected = Path(directory) / "swiftc"
+        subprocess.run(["xcrun", "lipo", compiler, "-thin", architecture, "-output", selected], check=True)
+        return sha(selected)
+
+
 def toolchain():
     sdk = Path(read("xcrun", "--sdk", "macosx", "--show-sdk-path"))
     compiler = Path(read("xcrun", "-f", "swiftc"))
+    architecture = read("uname", "-m")
     return {
         "xcode": read("xcodebuild", "-version"),
-        "swiftc": sha(compiler),
+        "swiftc": compiler_digest(compiler, architecture),
         "sdk": sha(sdk / "SDKSettings.json"),
-        "architecture": read("uname", "-m"),
+        "architecture": architecture,
     }
 
 
@@ -73,7 +88,10 @@ def validate(lock, root, tools):
     if lock["schema"] != 1 or set(lock["layers"]) != set(LAYERS):
         raise ValueError("invalid static SDK layer set")
     if tools != lock["toolchain"]:
-        raise ValueError("static SDK compiler, architecture or SDK mismatch")
+        differences = {key: (lock["toolchain"].get(key), tools.get(key))
+                       for key in sorted(set(tools) | set(lock["toolchain"]))
+                       if tools.get(key) != lock["toolchain"].get(key)}
+        raise ValueError(f"static SDK compiler, architecture or SDK mismatch (expected, actual): {differences}")
     if sha(root / "Package.swift") != lock["manifest"]:
         raise ValueError("Package.swift changed. Check the SDK dependency graph and refresh the lock")
     resolved = json.loads((root / "Package.resolved").read_text())

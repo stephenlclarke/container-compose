@@ -55,10 +55,14 @@ extension EngineRuntimeProvider: ComposeRuntimeContainerLaunching {
 
         mutating func recordOption(at index: Int) {
             let option = arguments[index]
-            if option == "--detach" { detach = index }
+            if option == "--detach" {
+                detach = index
+            }
             guard arguments.indices.contains(index + 1) else { return }
             let value = arguments[index + 1]
-            if option == "--name" { name = value }
+            if option == "--name" {
+                name = value
+            }
             if option == "--label", value == "\(ComposeRuntimeLabels.oneOff)=false" {
                 isService = true
             }

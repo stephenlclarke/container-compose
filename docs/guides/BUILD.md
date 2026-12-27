@@ -103,7 +103,7 @@ with read access to the three forks. The first build downloads four archives.
 These contain Container, Containerization, Engine API and shared Swift dependencies.
 Debug and release builds use the same optimised libraries.
 
-The build verifies the compiler, SDK, source pins and archive checksums. It
+The build verifies the active arm64 compiler slice, SDK, source pins and archive checksums. It
 checks extracted files on each use and downloads only missing or damaged
 archives. A valid cache works offline. A pin mismatch or failed download stops
 the build. Set `COMPOSE_SDK_CACHE` to move the shared cache from

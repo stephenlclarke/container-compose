@@ -53,6 +53,23 @@ class StaticSDKTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stale archive"):
             consume.validate(self.lock, ROOT, tools)
 
+    def test_compiler_identity_uses_only_the_selected_architecture(self):
+        compiler = self.root / "swiftc"
+        compiler.write_bytes(b"arm64")
+        with patch.object(consume, "read", return_value="arm64"):
+            expected = consume.compiler_digest(compiler, "arm64")
+            with self.assertRaisesRegex(ValueError, "lacks"):
+                consume.compiler_digest(compiler, "x86_64")
+        compiler.write_bytes(b"arm64 x86_64")
+
+        def extract(command, check):
+            self.assertTrue(check)
+            self.assertEqual(command[:6], ["xcrun", "lipo", compiler, "-thin", "arm64", "-output"])
+            command[-1].write_bytes(b"arm64")
+
+        with patch.object(consume, "read", return_value="x86_64 arm64"), patch.object(subprocess, "run", side_effect=extract):
+            self.assertEqual(consume.compiler_digest(compiler, "arm64"), expected)
+
     def test_unchanged_producer_does_not_build(self):
         arguments = ["produce.py", "--scratch", str(self.root / "unused"), "--output", str(self.root)]
         with patch.object(produce, "toolchain", return_value=self.lock["toolchain"]), \
