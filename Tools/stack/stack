@@ -212,6 +212,14 @@ def main():
         build(lock, products, profile, args)
         if args.action == "test":
             subprocess.run([args.output, "--help"], check=True, stdout=subprocess.DEVNULL)
+            # --help bypasses runtime compatibility. Exercise the linked plugin's
+            # cancellation handler without starting a service or accessing a VM.
+            probe = subprocess.run(
+                [args.output, "ps"], capture_output=True, text=True,
+                env={"PATH": "/usr/bin:/bin", "CONTAINER_COMPOSE_CONTAINER": "/usr/bin/false"},
+            )
+            if probe.returncode != 1 or "container system version --format json failed" not in probe.stderr:
+                raise ValueError(f"Runtime preflight failed ({probe.returncode}): {probe.stderr[:500]}")
         return
     if args.action == "freeze":
         if any(not ready(name, product) for name, product in products.items()):

@@ -587,7 +587,9 @@ extension ContainerPackageCompatibility {
         signalProxy: ComposeSignalProxying,
         signalState: ContainerPackagePreflightSignalState,
     ) async throws -> CommandResult {
-        try await withTaskCancellationHandler {
+        // This preflight is nonisolated. Inheriting the caller's executor here
+        // aborts the debug plugin in swift_task_dealloc with Xcode 27.3.
+        try await withTaskCancellationHandler(operation: {
             try await runSignalProxiedPreflight(
                 executable: executable,
                 arguments: arguments,
@@ -595,9 +597,9 @@ extension ContainerPackageCompatibility {
                 signalState: signalState,
             )
             return try await completedPreflightResult(signalState: signalState)
-        } onCancel: {
+        }, onCancel: {
             cancelPreflight(signalState: signalState)
-        }
+        }, isolation: nil)
     }
 
     private static func runSignalProxiedPreflight(
