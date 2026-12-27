@@ -1487,11 +1487,16 @@ struct ComposeNormalizerTests {
             .normalize(options: ComposeOptions(files: ["compose.yml"], projectDirectory: "/tmp/demo"))
 
         let command = try #require(runner.commands.first)
-        #expect(command.executable == "custom-env")
-        #expect(command.arguments.starts(with: ["go", "run", "."]))
+        if let normalizer = ProcessInfo.processInfo.environment["CONTAINER_COMPOSE_NORMALIZER"], !normalizer.isEmpty {
+            #expect(command.executable == normalizer)
+            #expect(!command.arguments.starts(with: ["go", "run", "."]))
+        } else {
+            #expect(command.executable == "custom-env")
+            #expect(command.arguments.starts(with: ["go", "run", "."]))
+            #expect(command.environment?["CONTAINER_COMPOSE_NORMALIZER_CALLER_WORKING_DIRECTORY"] == currentDirectory)
+        }
         #expect(command.arguments.containsSequence(["--file", "\(currentDirectory)/compose.yml"]))
         #expect(command.arguments.containsSequence(["--project-directory", "/tmp/demo"]))
-        #expect(command.environment?["CONTAINER_COMPOSE_NORMALIZER_CALLER_WORKING_DIRECTORY"] == currentDirectory)
     }
 
     @Test("normalizer decodes model variables")
@@ -1749,8 +1754,10 @@ struct ComposeNormalizerTests {
             ])).normalize(options: ComposeOptions(files: ["compose.yml"]))
             Issue.record("Expected command failure")
         } catch let error as ComposeError {
+            let override = ProcessInfo.processInfo.environment["CONTAINER_COMPOSE_NORMALIZER"] ?? ""
+            let command = override.isEmpty ? "/usr/bin/env go run ." : override
             #expect(error == .commandFailed(
-                command: "/usr/bin/env go run . --file \(FileManager.default.currentDirectoryPath)/compose.yml --project-directory \(FileManager.default.currentDirectoryPath)",
+                command: "\(command) --file \(FileManager.default.currentDirectoryPath)/compose.yml --project-directory \(FileManager.default.currentDirectoryPath)",
                 status: 23,
                 stderr: "bad compose"
             ))

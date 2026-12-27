@@ -18,6 +18,8 @@
 """Policy tests for the simple, recoverable Container-family build."""
 
 from pathlib import Path
+import subprocess
+import textwrap
 import unittest
 
 
@@ -213,12 +215,30 @@ class RecoverableStackBuildPolicyTests(unittest.TestCase):
         runtime_validation = CI_WORKFLOW.split("  validate_runtime:", 1)[1].split(
             "  prebuilt_binaries:", 1
         )[0]
-        self.assertIn("runs-on: macos-26", runtime_validation)
+        self.assertIn("runs-on: xcode-27", runtime_validation)
         self.assertIn(
-            "DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer",
+            "DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer",
             runtime_validation,
         )
         self.assertNotIn("self-hosted", runtime_validation)
+
+    def test_heavy_validation_requires_stock_runtime_success(self) -> None:
+        job = CI_WORKFLOW.split("  validate:\n", 1)[1].split("  validate-lightweight:", 1)[0]
+        self.assertIn("      - stock_runtime\n", job)
+        self.assertIn("STOCK_RUNTIME_RESULT: ${{ needs.stock_runtime.result }}", job)
+        script = textwrap.dedent(job.split("        run: |\n", 1)[1])
+        for result in ("success", "failure", "cancelled", "skipped"):
+            with self.subTest(result=result):
+                completed = subprocess.run(
+                    ["/bin/bash", "-c", script],
+                    env=dict(SOURCE_CHECKS_RESULT="success", STOCK_RUNTIME_RESULT=result,
+                             TOOLS_SELECTED="true", TOOL_TESTS_RESULT="success", RUNTIME_SELECTED="true",
+                             VALIDATE_RUNTIME_RESULT="success", RESOLVE_CANONICAL_MAIN_RESULT="success"),
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(completed.returncode == 0, result == "success", completed.stderr)
+                if result != "success":
+                    self.assertIn("Stock Apple Runtime concluded " + result, completed.stderr)
 
     def test_main_changes_run_runtime_until_equivalent_evidence_is_implemented(self) -> None:
         runtime_validation = CI_WORKFLOW.split("  validate_runtime:", 1)[1].split(

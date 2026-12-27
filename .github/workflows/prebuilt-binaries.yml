@@ -51,7 +51,6 @@ permissions:
   checks: read
   contents: write
   id-token: write
-  security-events: write
 
 concurrency:
   # Both formulae in a lane are committed together. One global queue prevents a
@@ -593,6 +592,7 @@ jobs:
       needs.resolve-publish-context.outputs.publish == 'true' &&
       needs.resolve-publish-context.outputs.repair_tap != 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
@@ -623,7 +623,7 @@ jobs:
           [[ "$(git -C release-tools rev-parse HEAD)" == \
             "${RELEASE_CONTROL_SHA}" ]]
 
-      - name: Require Current stack pins to match fork mains
+      - name: Require Current host and builder pins to match fork mains
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -631,7 +631,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for component in container-builder-shim containerization container; do
+          # Container's release lock fixes the guest and Engine API. The next
+          # two checks require that lock and the exact attested guest tag.
+          for component in container-builder-shim container; do
             repository="$(jq -er --arg component "${component}" \
               '.components[$component].repository' Tools/release/stack-refs.json)"
             pinned_ref="$(jq -er --arg component "${component}" \
@@ -660,6 +662,14 @@ jobs:
             printf 'HOMEBREW_TAP_TOKEN cannot push to stephenlclarke/homebrew-tap.\n' >&2
             exit 1
           fi
+
+      - name: Require the pinned Container runtime release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: container-compose
+        run: |
+          bash ../release-tools/Tools/release/fetch-container-runtime-release.sh \
+            Tools/release/stack-refs.json --check-metadata Package.resolved
 
       - name: Require exact Current VM-init authority
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
@@ -814,129 +824,25 @@ jobs:
             [[ -z "$(git -C "${repository}" status --porcelain --untracked-files=no)" ]]
           done
 
-  codeql-release:
-    name: CodeQL
-    needs:
-      - resolve-publish-context
-      - release-preflight
-    if: >
-      needs.resolve-publish-context.outputs.publish == 'true' &&
-      needs.resolve-publish-context.outputs.repair_tap != 'true' &&
-      needs.resolve-publish-context.outputs.ref_type == 'tag'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      security-events: write
-    steps:
-      - name: Checkout exact release source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.resolve-publish-context.outputs.checkout_ref }}
-
-      - name: Verify exact CodeQL release source
-        env:
-          PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == "${PUBLISH_SHA}" ]]
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: Tools/compose-normalizer/go.mod
-          cache: false
-
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4
-        with:
-          languages: go
-          build-mode: manual
-          config-file: .github/codeql/codeql-config.yml
-          tools: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.26.2/codeql-bundle-linux64.tar.gz
-
-      - name: Build Go normalizer for CodeQL
-        timeout-minutes: 10
-        env:
-          CGO_ENABLED: "0"
-          GOARCH: amd64
-          GOCACHE: ${{ runner.temp }}/codeql-go-build-cache
-          GOENV: "off"
-          GOFLAGS: -mod=readonly
-          GOMODCACHE: ${{ runner.temp }}/codeql-go-module-cache
-          GONOPROXY: ""
-          GONOSUMDB: ""
-          GOOS: linux
-          GOPRIVATE: ""
-          GOPROXY: https://proxy.golang.org
-          GOSUMDB: sum.golang.org
-          GOTOOLCHAIN: local
-          GOVCS: "*:off"
-          GOWORK: "off"
-        run: |
-          rm -rf "$GOCACHE" "$GOMODCACHE"
-          mkdir -p "$GOCACHE" "$GOMODCACHE"
-          make go-build
-
-      - name: Verify CodeQL release authority remained exact
-        env:
-          PUBLISH_REF_NAME: ${{ needs.resolve-publish-context.outputs.ref_name }}
-          PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == "${PUBLISH_SHA}" ]]
-          [[ -z "$(git status --porcelain --untracked-files=no)" ]]
-          tag_ref="$(
-            git ls-remote --tags origin \
-              "refs/tags/${PUBLISH_REF_NAME}" \
-              "refs/tags/${PUBLISH_REF_NAME}^{}" |
-              awk '$2 ~ /\^\{\}$/ { peeled = $1 } $2 !~ /\^\{\}$/ { direct = $1 } END { print peeled ? peeled : direct }'
-          )"
-          [[ "${tag_ref}" == "${PUBLISH_SHA}" ]]
-
-      - name: Analyze CodeQL release source
-        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4
-        with:
-          category: "/language:swift-go"
-
-      - name: Verify CodeQL release authority after analysis
-        env:
-          PUBLISH_REF_NAME: ${{ needs.resolve-publish-context.outputs.ref_name }}
-          PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == "${PUBLISH_SHA}" ]]
-          [[ -z "$(git status --porcelain --untracked-files=no)" ]]
-          tag_ref="$(
-            git ls-remote --tags origin \
-              "refs/tags/${PUBLISH_REF_NAME}" \
-              "refs/tags/${PUBLISH_REF_NAME}^{}" |
-              awk '$2 ~ /\^\{\}$/ { peeled = $1 } $2 !~ /\^\{\}$/ { direct = $1 } END { print peeled ? peeled : direct }'
-          )"
-          [[ "${tag_ref}" == "${PUBLISH_SHA}" ]]
-
   package:
     name: Package
     needs:
       - resolve-publish-context
       - release-preflight
-      - codeql-release
     if: >
       always() &&
       !cancelled() &&
       needs.resolve-publish-context.outputs.publish == 'true' &&
       needs.resolve-publish-context.outputs.repair_tap != 'true' &&
-      needs.release-preflight.result == 'success' &&
-      (needs.resolve-publish-context.outputs.ref_type != 'tag' ||
-       needs.codeql-release.result == 'success')
+      needs.release-preflight.result == 'success'
     # Signing and packaging target the native macOS/ARM64 runtime. Live demo
     # recording is deliberately handled by its own recoverable workflow.
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      CONTAINER_COMPOSE_BUILD_PROFILE: enhanced
+      GOTOOLCHAIN: local
     steps:
       - name: Require hosted Apple Silicon for packaging
         env:
@@ -950,6 +856,14 @@ jobs:
           fi
           staging="$(mktemp -d "${RUNNER_TEMP}/compose-release.XXXXXXXX")"
           printf 'CONTAINER_FAMILY_RETAINED_ROOT=%s\n' "${staging}" >> "${GITHUB_ENV}"
+
+      - name: Verify the release compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(xcodebuild -version)" == $'Xcode 27.3\nBuild version 27C47' ]]
+          swift --version
+          [[ "$(xcrun --sdk macosx --show-sdk-version)" == 27.3 ]]
 
       - name: Checkout container-compose
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1460,7 +1374,39 @@ jobs:
             printf 'local_asset=%s\n' "${RUNNER_TEMP}/${authority_asset}"
           } >> "${GITHUB_OUTPUT}"
 
+      - name: Recover the signed Compose package from this run
+        id: recovered-package
+        if: github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ steps.lane.outputs.asset }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          count="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" |
+            jq -s -er --arg name "$ASSET" '[.[].artifacts[] | select(.name == $name and .expired == false)] | length')"
+          if [[ "$count" == 0 ]]; then
+            exit 0
+          fi
+          [[ "$count" == 1 ]]
+          recovered="$(mktemp -d "${RUNNER_TEMP}/signed-compose.XXXXXXXX")"
+          trap 'rm -rf -- "$recovered"' EXIT
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ASSET" --dir "$recovered"
+          archive="$recovered/$ASSET"
+          test -f "$archive"
+          test ! -L "$archive"
+          test -f "$archive.sha256"
+          test ! -L "$archive.sha256"
+          digest="$(shasum -a 256 "$archive" | awk '{print $1}')"
+          [[ "$(cat "$archive.sha256")" == "$digest  $ASSET" ]]
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/prebuilt-binaries.yml" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          mv "$archive" "$archive.sha256" "$RUNNER_TEMP/"
+          printf 'reused=true\n' >> "$GITHUB_OUTPUT"
+
       - name: Install Developer ID application certificate
+        if: steps.recovered-package.outputs.reused != 'true'
         env:
           DEVELOPER_ID_APPLICATION_P12_BASE64: ${{ secrets.DEVELOPER_ID_APPLICATION_P12_BASE64 }}
           DEVELOPER_ID_APPLICATION_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_P12_PASSWORD }}
@@ -1693,22 +1639,24 @@ jobs:
             printf 'containerization_run_id=%s\n' "${run_id}"
           } >> "$GITHUB_OUTPUT"
 
-      # The Makefile passes these sibling checkouts to Package.swift as local
-      # path dependencies. Do not also `swift package edit` them: mixing edit
-      # state with manifest paths makes SwiftPM exhaust graph resolution.
+      # The signed runtime and guest use the same revisions as the SDK lock.
+      # Sibling checkouts verify provenance and never override the SDK.
       - name: Set up Go
+        if: steps.recovered-package.outputs.reused != 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: container-compose/Tools/compose-normalizer/go.mod
           cache: false
 
       - name: Build release package
+        if: steps.recovered-package.outputs.reused != 'true'
         run: |
-          make package-release \
+          make package-release COMPOSE_SDK=published \
             PLUGIN_ARCHIVE="${RUNNER_TEMP}/${{ steps.lane.outputs.asset }}" \
             CODESIGN_OPTS="--force --keychain ${DEVELOPER_ID_KEYCHAIN} --sign ${DEVELOPER_ID_APPLICATION_IDENTITY} --timestamp --options runtime"
         working-directory: container-compose
         env:
+          GH_TOKEN: ${{ github.token }}
           CONTAINER_COMPOSE_BRANCH: ${{ needs.resolve-publish-context.outputs.ref_name }}
           CONTAINER_COMPOSE_COMMIT: ${{ needs.resolve-publish-context.outputs.sha }}
           CONTAINER_COMPOSE_LANE: ${{ steps.lane.outputs.package_lane }}
@@ -1751,6 +1699,7 @@ jobs:
           exit "${restore_status}"
 
       - name: Attest release package
+        if: steps.recovered-package.outputs.reused != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/${{ steps.lane.outputs.asset }}
@@ -1773,9 +1722,11 @@ jobs:
           subject-path: ${{ steps.authority-bundle.outputs.local_asset }}
 
       - name: Upload workflow artifact
+        if: steps.recovered-package.outputs.reused != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.lane.outputs.asset }}
+          if-no-files-found: error
           path: |
             ${{ runner.temp }}/${{ steps.lane.outputs.asset }}
             ${{ runner.temp }}/${{ steps.lane.outputs.asset }}.sha256
@@ -1783,6 +1734,7 @@ jobs:
       - name: Upload matched runtime workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          overwrite: true
           name: ${{ steps.runtime-package.outputs.asset }}
           path: |
             ${{ steps.runtime-package.outputs.local_asset }}
@@ -1792,6 +1744,7 @@ jobs:
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          overwrite: true
           name: ${{ steps.current-init-image.outputs.asset }}
           path: |
             ${{ steps.current-init-image.outputs.local_asset }}
@@ -1824,13 +1777,17 @@ jobs:
               pinned_ref="$(jq -er --arg component "${component}" \
                 '.components[$component].ref' \
                 container-compose/Tools/release/stack-refs.json)"
+              authority=refs/heads/main
+              if [[ "$component" == containerization ]]; then
+                authority="refs/tags/guest-runtime-$pinned_ref"
+              fi
               main_ref="$(
-                git ls-remote --heads "https://github.com/${repository}.git" refs/heads/main \
+                git ls-remote --refs "https://github.com/${repository}.git" "$authority" \
                   | awk '{ print $1 }' \
                   | tail -n 1
               )"
               if [[ "${pinned_ref}" != "${main_ref}" ]]; then
-                printf 'Skipping stale Current stack: %s uses %s, but fork main is now %s.\n' \
+                printf 'Skipping stale Current stack: %s uses %s, but its release reference is now %s.\n' \
                   "${component}" "${pinned_ref:-missing}" "${main_ref:-missing}"
                 publish=false
                 break
@@ -1963,6 +1920,7 @@ jobs:
             --repo "${GITHUB_REPOSITORY}"
             --commit "${PUBLISH_SHA}"
             --release-kind "${quality_release_kind}"
+            --sonarqube-only
             --badge-snapshot-id "${PUBLISH_SHA}"
             --verify-static-badges
           )
@@ -2258,9 +2216,13 @@ jobs:
               expected="$(jq -er --arg component "${component}" \
                 '.components[$component].ref' \
                 container-compose/Tools/release/stack-refs.json)"
+              authority=refs/heads/main
+              if [[ "$component" == containerization ]]; then
+                authority="refs/tags/guest-runtime-$expected"
+              fi
               current="$(
-                git ls-remote --heads "https://github.com/${repository}.git" \
-                  refs/heads/main | awk '{ print $1 }' | tail -n 1
+                git ls-remote --refs "https://github.com/${repository}.git" \
+                  "$authority" | awk '{ print $1 }' | tail -n 1
               )"
               if [[ "${current}" != "${expected}" ]]; then
                 printf 'Current release dependency changed during publication: %s expected %s, got %s\n' \

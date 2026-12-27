@@ -21,32 +21,67 @@ import Foundation
 
 extension EngineRuntimeProvider: ComposeRuntimeContainerLaunching {
     public func launchContainer(_ request: ComposeRuntimeContainerLaunchRequest) async throws -> Int32 {
-        let arguments = try await rewriteManagedVolumeMounts(request.arguments)
+        var launch = try await prepareLaunch(request.arguments)
+        // A detached service must enter the Engine's start path. Apple creates
+        // the guest, then the Engine reconciles /etc/hosts across running peers.
+        let startThroughEngine = request.command == .run && launch.serviceName != nil
+        if startThroughEngine, let detach = launch.detach {
+            launch.arguments.remove(at: detach)
+        }
         let result = try await runner.run(
             environmentLauncher,
-            [containerBinary, request.command.rawValue] + arguments,
+            [containerBinary, startThroughEngine ? "create" : request.command.rawValue] + launch.arguments,
             workingDirectory: nil,
             environment: nil,
-            io: request.command == .run && !arguments.contains("--detach")
+            io: request.command == .run && launch.detach == nil
                 ? .inherited
                 : .captured(input: nil)
         )
+        if result.succeeded, startThroughEngine, let name = launch.serviceName {
+            try await startContainer(id: name)
+        }
         return result.status
     }
 
-    private func rewriteManagedVolumeMounts(_ arguments: [String]) async throws -> [String] {
-        var result = arguments
-        var index = result.startIndex
-        while index < result.endIndex {
-            if result[index] == "--volume", result.indices.contains(index + 1) {
-                if let replacement = try await managedShortVolume(result[index + 1]) {
-                    result[index + 1] = replacement
+    private struct Launch {
+        var arguments: [String]
+        var detach: Int?
+        var name: String?
+        var isService = false
+
+        var serviceName: String? {
+            isService && detach != nil ? name : nil
+        }
+
+        mutating func recordOption(at index: Int) {
+            let option = arguments[index]
+            if option == "--detach" {
+                detach = index
+            }
+            guard arguments.indices.contains(index + 1) else { return }
+            let value = arguments[index + 1]
+            if option == "--name" {
+                name = value
+            }
+            if option == "--label", value == "\(ComposeRuntimeLabels.oneOff)=false" {
+                isService = true
+            }
+        }
+    }
+
+    private func prepareLaunch(_ arguments: [String]) async throws -> Launch {
+        var launch = Launch(arguments: arguments)
+        var index = launch.arguments.startIndex
+        while index < launch.arguments.endIndex {
+            if launch.arguments[index] == "--volume", launch.arguments.indices.contains(index + 1) {
+                if let replacement = try await managedShortVolume(launch.arguments[index + 1]) {
+                    launch.arguments[index + 1] = replacement
                 }
                 index += 2
                 continue
             }
-            if result[index] == "--mount", result.indices.contains(index + 1) {
-                let fields = result[index + 1].split(separator: ",", omittingEmptySubsequences: false)
+            if launch.arguments[index] == "--mount", launch.arguments.indices.contains(index + 1) {
+                let fields = launch.arguments[index + 1].split(separator: ",", omittingEmptySubsequences: false)
                 let type = fields.first { $0.hasPrefix("type=") }?.dropFirst("type=".count)
                 let source = fields.first { $0.hasPrefix("source=") }?.dropFirst("source=".count)
                 if type == "volume", let source, !source.isEmpty,
@@ -55,14 +90,15 @@ extension EngineRuntimeProvider: ComposeRuntimeContainerLaunching {
                        source: String(source)
                    )
                 {
-                    result[index + 1] = replacement
+                    launch.arguments[index + 1] = replacement
                 }
                 index += 2
                 continue
             }
-            let argument = result[index]
+            let argument = launch.arguments[index]
+            launch.recordOption(at: index)
             if Self.containerLaunchValueOptions.contains(argument) {
-                index += result.indices.contains(index + 1) ? 2 : 1
+                index += launch.arguments.indices.contains(index + 1) ? 2 : 1
                 continue
             }
             if argument.hasPrefix("-") {
@@ -74,7 +110,7 @@ extension EngineRuntimeProvider: ComposeRuntimeContainerLaunching {
             // unchanged, even when it resembles a Container CLI mount option.
             break
         }
-        return result
+        return launch
     }
 
     private static let containerLaunchValueOptions: Set<String> = [

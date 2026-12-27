@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "toolchain": {
+    "xcode": "Xcode 27.3\nBuild version 27C47",
+    "swiftc": {
+      "uuid": "16cff2cb-3a84-305b-b396-8be6c8083a14",
+      "version": "swift-driver version: 1.168.6 Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)"
+    },
+    "sdk": "b57cfc491bdb4fd38c1c044fa558b2578fb560d630219a82f76b9b181f45789c",
+    "architecture": "arm64"
+  },
+  "manifest": "f74ddb486ead33afcd8293c8ab8768ba092507042c49800f7b53a282d866e970",
+  "resolved": "0580bc39d69c813e15faacc3f17f2690a1774a57eeca49dd77cbb6d3ac9f1bb2",
+  "layers": {
+    "container": {
+      "tag": "compose-sdk-container-9562e7d71e25c0e9bfbf",
+      "sha256": "9562e7d71e25c0e9bfbf6a691b21ff2ba5c7fc8d5ef6acf1915ab65d5c0f7d6a",
+      "inventory": "fac299528054b64de1398bb040bf6fd5e55655f3713cf6b014bfe6523330774f",
+      "target": "b0c0c4019c185d283ebd6e71d077611987955001"
+    },
+    "containerization": {
+      "tag": "compose-sdk-containerization-4e24e6308850deef9fab",
+      "sha256": "4e24e6308850deef9fab22d5193cb687da9ee143ecdc989b68247b364adad414",
+      "inventory": "47dccf91708ee260d69176af23e1c59527a4f9bf7ece94c9eb4f9c0d6c127e3e",
+      "target": "cc3d221dd997632130d3de5f2531d23f855d7ad3"
+    },
+    "container-engine-api": {
+      "tag": "compose-sdk-container-engine-api-67b2128f1c846eb72bb8",
+      "sha256": "67b2128f1c846eb72bb8f3b34291a0a1be08a8bc3c5133a8e6c772bd581bca18",
+      "inventory": "75d821aa20200831632f0469849c599a481763f9bb23834ed57cc5deb0cb0f62",
+      "target": "8acc11ae2e81fa5adf60bfa1312c905e2fae8e08"
+    },
+    "swift-dependencies": {
+      "tag": "compose-sdk-swift-dependencies-29c9bbb1ef05aa9bcbbb",
+      "sha256": "29c9bbb1ef05aa9bcbbbad832d1d6127bda508e2f3c2d7f43eb57d4ccc3507a3",
+      "inventory": "90b5a38daf9d105caf380e0e2e48725fa9d3b78e52e0b510068f91864caede86",
+      "target": "1731f48b6d3985553ff29af14881e0f70c586c39"
+    }
+  },
+  "inputs": {
+    "container": "cbbd4703cfdbe7fdddc2511a1b3c3b009acd445e6c89ccfee3074b2495fa0543",
+    "containerization": "5403e5ffbf672bc174736bde9e1b5a1ccb420186565840f415728162a566be92",
+    "container-engine-api": "f956a6d60ebeef9c8e438f8c0ad2cf4d7d904c3afcf3928801019a117d76ca62",
+    "swift-dependencies": "43703ab8bb1663aa4ef39f6b7632919fdab1e788b4819d4c8770a453b15a6227"
+  }
+}

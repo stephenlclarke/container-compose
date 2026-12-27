@@ -31,7 +31,7 @@ The [Container-family parity development cycle](../architecture/container-family
 Install the user-space prerequisites with Homebrew when needed:
 
 ```sh
-brew install go node python sonar-scanner
+brew install gh go jq node python sonar-scanner
 npm install --global markdownlint-cli
 ```
 
@@ -93,6 +93,75 @@ compatibility.
 | `make stack-transient-clean-plan` | Report marker-owned disposable build state without changing it. |
 | `make stack-transient-clean` | Acquire the build lock, remove only allowlisted marker-owned transient state, recreate empty live scratch directories, and retain cleanup receipts. |
 | `make package` | Release plugin archive and relocatable checksum sidecar. |
+
+### Published Swift libraries
+
+On Apple silicon, `make build`, `make build-release` and `make package` use
+the enhanced fork libraries in [the SDK lock](../../Tools/static-sdk/sdk.lock.json).
+Use Xcode 27.3 (27C47), the macOS 27.3 SDK and an authenticated GitHub CLI
+with read access to the three forks. The first build downloads four archives.
+These contain Container, Containerization, Engine API and shared Swift dependencies.
+Debug and release builds use the same optimised libraries.
+
+The build verifies Apple’s signature on the arm64 Swift frontend, its build UUID and version,
+the SDK, source pins and archive checksums. It
+checks extracted files on each use and downloads only missing or damaged
+archives. A valid cache works offline. A pin mismatch or failed download stops
+the build. Set `COMPOSE_SDK_CACHE` to move the shared cache from
+`~/Library/Caches/container-compose/sdk`. Set `COMPOSE_SDK_SCRATCH` to move
+the separate debug and release build directories to an SSD.
+
+Use `make build COMPOSE_SDK=source` for local dependency work. Explicit
+package paths, stock builds, full parity, source tests and sanitizers use the
+source graph. A full stack build also uses source when sibling revisions or
+local edits differ from the published pins.
+
+### Refresh the libraries
+
+After updating the enhanced package pins and stack references, use the
+same scratch directory for each refresh. Start with an empty output directory.
+
+```sh
+out="$(mktemp -d)"
+python3 Tools/static-sdk/produce.py --scratch /Volumes/SSD/cf/compose-sdk --output "$out"
+diff -u Tools/static-sdk/sdk.lock.json "$out/sdk.lock.json"
+```
+
+An unchanged lock skips SwiftPM. For changed inputs, the producer reads the
+SwiftPM build plan, reuses incremental objects and packages only affected
+layers. A fresh producer scratch directory can require a full source build.
+The producer uses the native SwiftPM build plan in Xcode 27.3. The normal
+Compose build uses the default Swift build system.
+
+Check the candidate lock and publish each new archive as a developer
+prerelease on the matching fork. The shared dependencies belong to Container.
+Use the exact tag and target from the candidate lock. Keep the previous
+releases available for older pins.
+
+```sh
+(
+set -eu
+for layer in swift-dependencies container-engine-api containerization container; do
+    file="$out/$layer.tar.gz"
+    [ -f "$file" ] || continue
+    repo=$layer
+    if [ "$layer" = swift-dependencies ]; then repo=container; fi
+    tag=$(jq -er --arg key "$layer" '.layers[$key].tag' "$out/sdk.lock.json")
+    target=$(jq -er --arg key "$layer" '.layers[$key].target' "$out/sdk.lock.json")
+    gh release create "$tag" "$file" --repo "stephenlclarke/$repo" \
+        --target "$target" --prerelease --latest=false --title "$tag" --notes "Compose static SDK"
+done
+cp "$out/sdk.lock.json" Tools/static-sdk/sdk.lock.json
+make build-release COMPOSE_SDK=published
+.build/release/compose version --format json
+make cli-smoke COMPOSE_SDK=published
+)
+```
+
+Commit the verified lock with the pin changes. Documentation and application
+publication are separate from the SDK refresh.
+
+### Run from source
 
 Run the plugin directly from source with:
 
@@ -224,17 +293,14 @@ Do not delete a retained candidate or runtime root after cleanup reports that
 the exact namespace could not be stopped: preserve it for diagnosis and stop
 that namespace successfully before removing its files.
 
-Before publishing a Current prerelease, dispatch the full hosted Quality gate
-against the exact `main` revision:
+The Quality workflow checks Swift formatting. Address Sanitizer and Thread Sanitizer run separately on an Apple Silicon Mac, using the committed dependency lock. Run Address Sanitizer for changes that affect memory handling and Thread Sanitizer for concurrency changes. Each sanitizer has its own incremental build directory.
 
 ```sh
-gh workflow run quality.yml --ref main
+Tools/ci/run-local-sanitizer.sh address
+Tools/ci/run-local-sanitizer.sh thread
 ```
 
-Unlike the changed-file `push` lane, `workflow_dispatch` selects every
-non-legacy Swift file for strict SwiftLint and SwiftFormat validation and runs
-the complete Address Sanitizer and Thread Sanitizer suites. A failure is a
-release blocker even when ordinary push CI is green.
+To report the result to GitHub, authenticate the CLI with permission to write commit statuses and pass the exact pushed ref, for example `Tools/ci/run-local-sanitizer.sh address refs/heads/main`. GitHub receives the status on that commit. Test logs stay local.
 
 The default Swift line-coverage floors are 90% for `ComposeCore`, 95% for
 `ComposeRuntimeSPI`, 75% for the `ComposeContainerRuntime` provider, 50% for
@@ -332,17 +398,9 @@ Set `PARITY_EVIDENCE_DIR` to retain raw timing TSV, JUnit, runtime fingerprints,
 
 ### CodeQL Analysis
 
-CodeQL is a release-only authority. `.github/workflows/prebuilt-binaries.yml`
-runs the exact Go normalizer analysis on a hosted Linux runner after the
-Homebrew configuration preflight and before native package construction.
-Pull requests, ordinary `main` pushes, schedules, documentation-only changes,
-and published benchmark reports do not run it. The standalone
-`.github/workflows/codeql.yml` accepts only manual recovery for an already
-published `current` or semantic release. The analysis covers the Go normalizer
-only, not Swift. A missing or unsuccessful release analysis is not a
-successful security result.
+Run CodeQL for the Go normaliser on the Mac and upload the SARIF to GitHub Code Scanning. The standalone `.github/workflows/codeql.yml` recovery workflow can also scan an already published Current or stable release on demand. The packaging workflow does not run or wait for CodeQL.
 
-The supported local analysis is checksum-pinned to CodeQL bundle `2.26.2` and its bundled `codeql/go-queries@1.6.7` query pack, matching the explicit immutable `2.26.2` release-asset URL in the workflow's `tools` input. The matching official Go `1.26.3` archives are pinned for Darwin ARM64, Darwin x86-64, and Linux x86-64. GitHub CLI `2.96.0` is pinned independently to the official macOS ARM64, macOS x86-64, and Linux x86-64 archives used for credential lookup and authenticated API reads; package-manager paths and custom executable overrides are unsupported. Only downloaded archive bytes persist under ignored `.local/share/codeql/`. Before each local operation, the tooling opens the selected cache entry without following a leaf symlink, copies and hashes those bytes once into a randomized private directory, rejects any digest other than the reviewed platform SHA-256, extracts there, and retains that private installation until analysis or upload-receipt confirmation finishes. It then deletes the private installation, so no verified executable is reopened from the mutable shared cache. The sole supported entry is to source `Tools/ci/codeql-entry.sh` from a Bash or Zsh process containing neither the `GITHUB_TOKEN` nor `GH_TOKEN` shell variable, then invoke `container_compose_codeql <goal>`; do not run `codeql-make.py` or the underlying Make goals directly. A shell can expand an inherited tracing prompt before any function body can disable it, so the supported caller is credential-free and has tracing disabled. The entry records the incoming shell flags, disables tracing, and rejects an already-traced caller before it can start Python or acquire a credential; it separately rejects any credential variable. Before the first caller-shadowable command or new executable inside the function, it removes every enabled shell function in its subshell (using POSIX-priority builtins in Bash and Zsh's enabled-function table), disables tracing, uses explicit builtins to unexport the complete inherited environment, re-exports only reviewed goal-specific data, and directly execs isolated absolute Python. Native-loader controls and inherited command functions therefore cannot execute in an intermediate helper. For real upload, the privately extracted pinned GitHub CLI reads its authenticated keyring only after that clean boundary; the resulting token remains in memory/environment only for the one upload and receipt-confirmation process group and never appears in an argument. The Python launcher requires that clean-process boundary, rejects any surviving `LD_*`, `DYLD_*`, or `__XPC_DYLD_*` control, allowlists its Make inputs, and then execs absolute GNU Make with built-ins disabled and an explicit repository Makefile. The Make recipes invoke the inner `/usr/bin/python3 -I` directly, defer unrelated Markdown discovery to absolute system Git, capture every configurable CodeQL value as literal data, and export those values instead of interpolating them into shell source. Caller `PYTHONPATH`, `sitecustomize`, `PATH`, shell metacharacters, or Make-function/eval text therefore cannot execute before the evidence workflow establishes its controls. Git, the archive extractor, and the downloader are likewise selected only from reviewed absolute system locations, run with the allowlisted environment, and recorded by resolved path, version, and executable hash. Caller proxy and custom certificate variables may support unauthenticated archive and module retrieval, but exact `git ls-remote` ref verification and the credential path are independently narrowed before token selection: canonical remote identity, credential-bearing CodeQL, and GitHub CLI processes receive no caller proxy, `SSL_CERT_FILE`, or `SSL_CERT_DIR` and use direct system trust. Downloading the CodeQL bundle is subject to the [GitHub CodeQL Terms and Conditions](https://securitylab.github.com/tools/codeql/license/). Update the CodeQL CLI, query pack, Action tool input, Go and GitHub CLI versions, release URLs, checksums, tests, and reviewed empty-or-dispositioned baseline together.
+The supported local analysis is checksum-pinned to CodeQL bundle `2.26.2` and its bundled `codeql/go-queries@1.6.7` query pack, matching the explicit immutable `2.26.2` release-asset URL in the workflow's `tools` input. The matching official Go `1.27.4` archives are pinned for Darwin ARM64, Darwin x86-64, and Linux x86-64. GitHub CLI `2.96.0` is pinned independently to the official macOS ARM64, macOS x86-64, and Linux x86-64 archives used for credential lookup and authenticated API reads; package-manager paths and custom executable overrides are unsupported. Only downloaded archive bytes persist under ignored `.local/share/codeql/`. Before each local operation, the tooling opens the selected cache entry without following a leaf symlink, copies and hashes those bytes once into a randomized private directory, rejects any digest other than the reviewed platform SHA-256, extracts there, and retains that private installation until analysis or upload-receipt confirmation finishes. It then deletes the private installation, so no verified executable is reopened from the mutable shared cache. The sole supported entry is to source `Tools/ci/codeql-entry.sh` from a Bash or Zsh process containing neither the `GITHUB_TOKEN` nor `GH_TOKEN` shell variable, then invoke `container_compose_codeql <goal>`; do not run `codeql-make.py` or the underlying Make goals directly. A shell can expand an inherited tracing prompt before any function body can disable it, so the supported caller is credential-free and has tracing disabled. The entry records the incoming shell flags, disables tracing, and rejects an already-traced caller before it can start Python or acquire a credential; it separately rejects any credential variable. Before the first caller-shadowable command or new executable inside the function, it removes every enabled shell function in its subshell (using POSIX-priority builtins in Bash and Zsh's enabled-function table), disables tracing, uses explicit builtins to unexport the complete inherited environment, re-exports only reviewed goal-specific data, and directly execs isolated absolute Python. Native-loader controls and inherited command functions therefore cannot execute in an intermediate helper. For real upload, the privately extracted pinned GitHub CLI reads its authenticated keyring only after that clean boundary; the resulting token remains in memory/environment only for the one upload and receipt-confirmation process group and never appears in an argument. The Python launcher requires that clean-process boundary, rejects any surviving `LD_*`, `DYLD_*`, or `__XPC_DYLD_*` control, allowlists its Make inputs, and then execs absolute GNU Make with built-ins disabled and an explicit repository Makefile. The Make recipes invoke the inner `/usr/bin/python3 -I` directly, defer unrelated Markdown discovery to absolute system Git, capture every configurable CodeQL value as literal data, and export those values instead of interpolating them into shell source. Caller `PYTHONPATH`, `sitecustomize`, `PATH`, shell metacharacters, or Make-function/eval text therefore cannot execute before the evidence workflow establishes its controls. Git, the archive extractor, and the downloader are likewise selected only from reviewed absolute system locations, run with the allowlisted environment, and recorded by resolved path, version, and executable hash. Caller proxy and custom certificate variables may support unauthenticated archive and module retrieval, but exact `git ls-remote` ref verification and the credential path are independently narrowed before token selection: canonical remote identity, credential-bearing CodeQL, and GitHub CLI processes receive no caller proxy, `SSL_CERT_FILE`, or `SSL_CERT_DIR` and use direct system trust. Downloading the CodeQL bundle is subject to the [GitHub CodeQL Terms and Conditions](https://securitylab.github.com/tools/codeql/license/). Update the CodeQL CLI, query pack, Action tool input, Go and GitHub CLI versions, release URLs, checksums, tests, and reviewed empty-or-dispositioned baseline together.
 
 A supported caller is also trap-free, with Bash `functrace`/`errtrace` and shell xtrace disabled. The entry clears inherited Bash `DEBUG`, `RETURN`, and `ERR` handlers under special-builtin precedence, disables their inheritance modes, and rejects the recorded unsafe flags before any new executable. Zsh trap functions are captured and atomically disabled with the complete enabled-function table, then likewise cause rejection. This prevents a trap from restoring a native-loader export immediately before Python starts; caller trap code remains outside the supported boundary and must not be treated as sanitizable input.
 
@@ -356,7 +414,7 @@ Run the exact normalizer build and retain its database, SARIF, and verification 
 container_compose_codeql codeql-local
 ```
 
-The target uses the same tracked `go-build` target and `.github/codeql/codeql-config.yml` as hosted analysis. Both paths explicitly analyze the hosted authority's `linux/amd64` Go target with toolchain `go1.26.3`. The local path selects GNU Make from a fixed system location and resolves Go only from a privately extracted, hash-authenticated copy of the official archive; it records each absolute operation-private path, version, executable hash, archive URL, platform, and archive hash. It invokes GNU Make by absolute path and sets the recorded build `PATH` to that Go executable's directory plus `/usr/bin:/bin:/usr/sbin:/sbin`; CodeQL can prepend its required Go tracing shim, but the shim can delegate only to the selected compiler. `GOTOOLCHAIN=local` forbids toolchain fallback, while a new temporary `GOMODCACHE` and `GOCACHE` are created for every scan. Module loading is read-only, uses only `https://proxy.golang.org` with `sum.golang.org`, clears private/no-sum bypasses, and disables direct VCS fallback, so neither an existing user toolchain/module cache nor unverified dependency source participates. The hosted source applies the same cache, proxy, checksum, read-only, and no-fallback policy after `setup-go` installs the exact version from `go.mod`. Exact-source Git operations use the recorded absolute system Git executable with prompting disabled, global/system configuration and replacement objects disabled, executable local settings such as `core.fsmonitor`, hooks, credential helpers, and external protocols overridden, and canonical remote inspection performed outside the checkout's local configuration. Cleanliness checks never call Git status or diff conversion machinery: they compare the exact HEAD tree to the index, then compare each raw regular-file or symlink value to its blob and enumerate untracked paths using only the reviewed root ignore file. Local/global filters and `.git/info/attributes` therefore cannot launch an unrecorded process or rewrite the upload boundary. The tool takes `HOME` from the account database and constructs an allowlisted process environment before applying the recorded pins, so caller executable wrappers, inherited Make rule/flag variables, shell startup hooks, compiler selectors, Go workspaces, Go environment files, and other caller build overrides cannot change extraction. It creates a temporary independent clone outside the checkout through normal Git transport, detaches the exact commit, rejects shared alternates and corrupt objects as well as any changed, untracked, or unexpected ignored checkout input, and revalidates the object database, head, tree, index, raw worktree, and complete untracked set after database creation while allowing only the expected ignored normalizer binary. This preserves authentic Git metadata for the Makefile while preventing checkout-only or mid-analysis inputs from entering exact-commit evidence. CodeQL reports that Go does not enforce configuration path filters, so the local target separately fails if any tracked `.go` file exists outside `Tools/compose-normalizer/` or a tracked root Go workspace appears; expanding the supported surface therefore requires an explicit reviewed change. The target emits fixed SARIF 2.1.0 with run automation ID `/language:swift-go/`, which GitHub maps to the historical analysis category `/language:swift-go`. It fails every result absent from `.github/codeql/codeql-baseline.json`, and also fails stale, incomplete, or mismatched dispositions. Never add a baseline result without maintainer, date, rationale, and security disposition review.
+The target uses the same tracked `go-build` target and `.github/codeql/codeql-config.yml` as hosted analysis. Both paths explicitly analyze the hosted authority's `linux/amd64` Go target with toolchain `go1.27.4`. The local path selects GNU Make from a fixed system location and resolves Go only from a privately extracted, hash-authenticated copy of the official archive; it records each absolute operation-private path, version, executable hash, archive URL, platform, and archive hash. It invokes GNU Make by absolute path and sets the recorded build `PATH` to that Go executable's directory plus `/usr/bin:/bin:/usr/sbin:/sbin`; CodeQL can prepend its required Go tracing shim, but the shim can delegate only to the selected compiler. `GOTOOLCHAIN=local` forbids toolchain fallback, while a new temporary `GOMODCACHE` and `GOCACHE` are created for every scan. Module loading is read-only, uses only `https://proxy.golang.org` with `sum.golang.org`, clears private/no-sum bypasses, and disables direct VCS fallback, so neither an existing user toolchain/module cache nor unverified dependency source participates. The hosted source applies the same cache, proxy, checksum, read-only, and no-fallback policy after `setup-go` installs the exact version from `go.mod`. Exact-source Git operations use the recorded absolute system Git executable with prompting disabled, global/system configuration and replacement objects disabled, executable local settings such as `core.fsmonitor`, hooks, credential helpers, and external protocols overridden, and canonical remote inspection performed outside the checkout's local configuration. Cleanliness checks never call Git status or diff conversion machinery: they compare the exact HEAD tree to the index, then compare each raw regular-file or symlink value to its blob and enumerate untracked paths using only the reviewed root ignore file. Local/global filters and `.git/info/attributes` therefore cannot launch an unrecorded process or rewrite the upload boundary. The tool takes `HOME` from the account database and constructs an allowlisted process environment before applying the recorded pins, so caller executable wrappers, inherited Make rule/flag variables, shell startup hooks, compiler selectors, Go workspaces, Go environment files, and other caller build overrides cannot change extraction. It creates a temporary independent clone outside the checkout through normal Git transport, detaches the exact commit, rejects shared alternates and corrupt objects as well as any changed, untracked, or unexpected ignored checkout input, and revalidates the object database, head, tree, index, raw worktree, and complete untracked set after database creation while allowing only the expected ignored normalizer binary. This preserves authentic Git metadata for the Makefile while preventing checkout-only or mid-analysis inputs from entering exact-commit evidence. CodeQL reports that Go does not enforce configuration path filters, so the local target separately fails if any tracked `.go` file exists outside `Tools/compose-normalizer/` or a tracked root Go workspace appears; expanding the supported surface therefore requires an explicit reviewed change. The target emits fixed SARIF 2.1.0 with run automation ID `/language:swift-go/`, which GitHub maps to the historical analysis category `/language:swift-go`. It fails every result absent from `.github/codeql/codeql-baseline.json`, and also fails stale, incomplete, or mismatched dispositions. Never add a baseline result without maintainer, date, rationale, and security disposition review.
 
 SARIF upload is deliberately separate and fail-closed. Authenticate the GitHub CLI keyring with `gh auth login` before entering the credential-free shell, push the exact commit to the intended ref, verify without reading a token, and then upload. Environment token credentials are intentionally unsupported because caller tracing can run before a sourced function begins:
 
@@ -376,9 +434,7 @@ The dry run validates retained evidence but deliberately reads no token and perf
 
 Run `make upstream-divergence-report` before upstream handoff, runtime-stack promotion, or release review work. The report compares `container`, `containerization`, and `container-builder-shim` against their Apple upstream `main` refs, lists fork-only and upstream-only commit subjects, and checks whether Apple upstream can merge cleanly into the local checkout. Use `make upstream-divergence-check` when the review needs a hard failure, and `make upstream-divergence-release-check` before a stable release so an upstream-behind fork cannot be promoted.
 
-GitHub Actions separates source checks, macOS runtime validation, sanitizers,
-formatting, CodeQL, SonarCloud, package publication, and Homebrew formula syntax
-into focused workflows. Both the full and documentation/formula-only paths
+GitHub Actions checks the source, macOS runtime, formatting, SonarCloud results and Homebrew formula syntax. Package publication runs separately. Run the sanitizers locally. CodeQL also supports manual recovery for a published release. Both the full and documentation/formula-only paths
 publish the required `CI / Validate` result. The
 stable release helper runs `make release-gate` locally against the candidate
 tree before source promotion. That gate runs builder-shim coverage, containerization
@@ -442,7 +498,7 @@ their live engines. The release helper no longer accepts
 
 There are two package lanes, with no manual asset copying:
 
-- Every push to `main`, including documentation and workflow-control changes, runs full runtime validation and is eligible to publish one immutable, content-addressed `current-<full-sha>` GitHub prerelease named **Current build** only while its pinned Container, Containerization, and builder-shim revisions still match their sibling repositories' `main` branches. Publication requires exact-revision CI and SonarQube authority, rebuilds the package for that repository revision, and atomically updates the opt-in `container-current` / `container-compose-current` Homebrew pair. The workflow rejects a revision already superseded when its pre-publication freshness check runs and verifies the exact published closure again after publication. If Compose `main` or a sibling head advances during the final tap-and-release window, that closing check fails visibly and the later exact-main run replaces the temporarily installable candidate with the newest coherent stack.
+- Every push to `main`, including documentation and workflow-control changes, runs full runtime validation and is eligible to publish one immutable, content-addressed `current-<full-sha>` GitHub prerelease named **Current build** while Container and the builder shim match their forks’ `main` branches. The published Container lock fixes the Containerization and Engine API revisions. The guest must match its attested `guest-runtime-<full-sha>` tag even if Containerization development has moved on. Publication requires exact-revision CI and SonarQube authority, rebuilds the package for that repository revision, and atomically updates the opt-in `container-current` / `container-compose-current` Homebrew pair. The workflow rejects a revision already superseded when its pre-publication freshness check runs and verifies the exact published closure again after publication. If a checked branch or guest tag changes during the final tap-and-release window, that closing check fails visibly and the later exact-main run replaces the temporarily installable candidate with the newest coherent stack.
 - A semantic release is an immutable `x.y.z` tag and becomes Homebrew's default `container` / `container-compose` pair.
 
 Each generated `current-<full-sha>` tag is an unsigned lightweight identity
@@ -494,9 +550,11 @@ their own build and installation checks.
 
 ### Scheduled Stable Releases
 
-**Scheduled Stable Release** runs every Monday at 09:17 UTC. When the Current build has soaked for seven days and `main` contains source newer than the latest semantic tag, it derives the next version from first-parent Conventional Commit history. It ends successfully without allocating the release runner when there is no release-producing commit or the soak is incomplete, so an unready week is not a failed release. Manual dispatch is the general unattended controller: select milestone, maintenance, or security intent; choose `auto`, `--+`, `-+-`, `+--`, or an exact `MAJOR.MINOR.PATCH`; supply the required maintenance/security reason or exceptional milestone soak-override reason. The same exact helper then resumes or completes the release without a terminal prompt. After it dispatches or reuses the candidate-bound Stable Release Gate, it records the exact run ID and exits the self-hosted bootstrap job. A hosted continuation waits for that run, dispatches and waits for the exact package and documentation runs, and verifies the immutable release and tap. The sole release runner is therefore free to execute each downstream gate instead of being occupied by its own waiter.
+**Scheduled Stable Release** runs every Monday at 09:17 UTC. When the Current build has soaked for seven days and `main` contains source newer than the latest semantic tag, it derives the next version from first-parent Conventional Commit history. It ends successfully without allocating the release runner when there is no release-producing commit or the soak is incomplete, so an unready week is not a failed release. Manual dispatch is the general unattended controller: select milestone, maintenance, or security intent; choose `auto`, `--+`, `-+-`, `+--`, or an exact `MAJOR.MINOR.PATCH`; supply the required maintenance/security reason or exceptional milestone soak-override reason. The same exact helper then resumes or completes the release without a terminal prompt. After it dispatches or reuses the candidate-bound Stable Release Gate, it records the exact run ID and exits the self-hosted bootstrap job. A hosted continuation waits for that run, dispatches and waits for the exact package run, and verifies the immutable release and tap. The sole release runner is therefore free to execute each downstream gate instead of being occupied by its own waiter.
 
-Current and stable **packaging** select a GitHub-hosted Apple Silicon Mac. Before checkout or access to signing credentials, the job checks the runner environment, OS and architecture. Its staging directory exists only for that job. Do not rely on it to recover previously signed files after a retry.
+Current and stable **packaging** select a GitHub-hosted Apple Silicon Mac. Before checkout or access to signing credentials, the job checks the runner environment, OS and architecture. The build and packaging jobs use Xcode 27.3 (27C47) and the Go version in the module. Linux preflight checks the release tag, matching dependency locks and published Container archive digest before macOS packaging. The Mac verifies the downloaded bytes, hosted provenance and Developer ID signatures.
+
+After a publication failure, rerun the failed jobs in the same Actions run. If the signed Compose archive was uploaded, the retry verifies the checksum, hosted attestation and signature, then uses those bytes. It compiles and signs Compose only if that run has no retained package. A prior run's archive is not a substitute for this run's signed output.
 
 The legacy scheduled controller, stable gate and Current Demo below are separate workflows. Keep them disabled during the hosted migration. Do not register the supervised test Mac to run them. Its only role is to download the agreed candidate and verified dependencies, run the native cases under supervision, and return results for those exact bytes. Do not publish a newly built archive on the strength of results for an earlier archive.
 
@@ -610,13 +668,13 @@ content-addressed Current prereleases. Homebrew users without `-current` always
 use the newly promoted stable formula pair; opted-in users continue to use the
 Current pair selected atomically by its two formulae.
 
-Each package note begins with a quality snapshot for its exact commit. Stable releases contain the eleven SonarQube quality metrics shown in the README plus CodeQL analysis, result, and rule counts. Current builds contain the eleven exact-commit SonarQube metrics and do not query or display release-only CodeQL evidence. The controller emits the applicable metrics as individual static Shields-compatible badges and uploads the same set as one self-contained SVG evidence asset.
+Each package note begins with a quality snapshot for its exact commit. Stable and Current releases contain the eleven exact-commit SonarQube metrics and do not query or display release-only CodeQL evidence. The controller emits the applicable metrics as individual static Shields-compatible badges and uploads the same set as one self-contained SVG evidence asset.
 
-Every publication uses a unique static delivery key and Shields' maximum supported five-day cache lifetime, so a successfully verified static badge is not needlessly re-fetched through GitHub's image proxy while the release remains current. The controller asks GitHub to render the exact release Markdown, fetches every resulting GitHub-proxied image, and parses every payload as SVG before publication can continue. A badge-host, GitHub image-proxy, SonarCloud, or GitHub Actions authority-query failure blocks either lane rather than producing an unverified or broken note; a CodeQL failure additionally blocks stable publication. Both publish-context resolution and quality-snapshot capture retry transient GitHub `429` and `5xx` responses twelve times; exhaustion fails the package workflow visibly instead of reporting a successful skip and leaving Current stale. The workflow-run gate also retries the short GitHub jobs-API window in which a completed CI run can still expose a null aggregate `Validate` conclusion, and it publishes only after every relevant conclusion is populated and the normal success-or-intentional-skip policy passes.
+Every publication uses a unique static delivery key and Shields' maximum supported five-day cache lifetime, so a successfully verified static badge is not needlessly re-fetched through GitHub's image proxy while the release remains current. The controller asks GitHub to render the exact release Markdown, fetches every resulting GitHub-proxied image, and parses every payload as SVG before publication can continue. A badge-host, GitHub image-proxy, SonarCloud, or GitHub Actions authority-query failure blocks either lane rather than producing an unverified or broken note. Both publish-context resolution and quality-snapshot capture retry transient GitHub `429` and `5xx` responses twelve times; exhaustion fails the package workflow visibly instead of reporting a successful skip and leaving Current stale. The workflow-run gate also retries the short GitHub jobs-API window in which a completed CI run can still expose a null aggregate `Validate` conclusion, and it publishes only after every relevant conclusion is populated and the normal success-or-intentional-skip policy passes.
 
 A Current package accepts only an exact-main successful CI run with a passed SonarQube scan and retained per-metric history, whether that CI was triggered by a push or by an explicit full-validation dispatch. It waits within the configured quality-evidence window for the exact analysis and all required metrics to finish indexing. Documentation-only pull requests may skip the runtime lanes before merge, but protected `main` still establishes full runtime and SonarQube authority and publishes a content-addressed Current candidate for that exact repository revision.
 
-SonarCloud can discard an older analysis and its metric history after a later `main` scan, even while GitHub retains the immutable semantic tag, the exact SonarCloud check run, and the exact CI job. Stable publication alone therefore has a retention-aware path: when the exact metric history is absent, it requires both a successful `SonarCloud Code Analysis` check attached to the promoted commit and a successful `SonarQube scan` step in a successful exact-commit `main` CI run. It uses that evidence immediately only when SonarCloud already exposes a different analysis completed after the exact scan; otherwise it honors the configured polling window so normal analysis and measure-history indexing can produce the full snapshot before classifying the history as expired. The same wait applies when the analysis record is visible but some required metrics are not yet indexed. The resulting fallback snapshot labels the SonarQube quality gate as passed and the historical metrics as expired, links both retained authorities, keeps the exact CodeQL counts, and states that no later metrics were substituted. A missing, failed, mismatched, or unreadable authority still blocks publication. This path is not available to Current builds and never converts a transient metric API error into retention evidence. The SVG stays a downloadable evidence artifact and is not embedded inline, because GitHub release pages serve release assets as attachment data rather than reliable inline SVG images. Each Current-build snapshot belongs to its immutable `current-<sha>` prerelease; stable snapshots are immutable historical evidence.
+SonarCloud can discard an older analysis and its metric history after a later `main` scan, even while GitHub retains the immutable semantic tag, the exact SonarCloud check run, and the exact CI job. Stable publication alone therefore has a retention-aware path: when the exact metric history is absent, it requires both a successful `SonarCloud Code Analysis` check attached to the promoted commit and a successful `SonarQube scan` step in a successful exact-commit `main` CI run. It uses that evidence immediately only when SonarCloud already exposes a different analysis completed after the exact scan; otherwise it honors the configured polling window so normal analysis and measure-history indexing can produce the full snapshot before classifying the history as expired. The same wait applies when the analysis record is visible but some required metrics are not yet indexed. The resulting fallback snapshot labels the SonarQube quality gate as passed and the historical metrics as expired, links both retained authorities, and states that no later metrics were substituted. A missing, failed, mismatched, or unreadable authority still blocks publication. This path is not available to Current builds and never converts a transient metric API error into retention evidence. The SVG stays a downloadable evidence artifact and is not embedded inline, because GitHub release pages serve release assets as attachment data rather than reliable inline SVG images. Each Current-build snapshot belongs to its immutable `current-<sha>` prerelease; stable snapshots are immutable historical evidence.
 
 ## Docker Compose Parity
 
@@ -684,6 +742,14 @@ not compile a product or delay a release. The report is evidence only for its
 listed warm-image lifecycle and logging fixtures; `develop.watch` sync,
 build-context transfer, and other missing lanes remain in the
 [performance backlog](../project/BACKLOG.md#comparable-or-better-performance).
+
+Run **Documentation** after the stable release is published. Pass its exact semantic tag to the standalone workflow on main.
+
+```sh
+gh workflow run docs.yml --ref main -f ref=X.Y.Z
+```
+
+For local retention of the generated sites, use `scripts/CONTAINER_STACK_RELEASE.sh docs X.Y.Z --execute`.
 
 Released DocC sites are built independently with fail-fast disabled. Each job restores its source-specific SwiftPM cache and an exact site cache keyed by the toolchain contract, site, immutable source ref, lockfile, and relevant generation controls. A complete content manifest is verified before reuse; an invalid cache is discarded and only that site is rebuilt. The controller downloads and verifies all four successful site archives into the internal retained store before hosted artifacts can expire. Pages assembly remains separate, serialized for the single destination, and rechecks that the release is still latest after acquiring the deployment boundary so an older build cannot overwrite a newer portal.
 

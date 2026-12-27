@@ -2328,6 +2328,8 @@ class ReleaseWorkspaceTests(unittest.TestCase):
         self.assertEqual(Path(completed.stdout.strip()).name, "0.15.0")
 
     def test_active_release_rejects_an_unmarked_checkout_before_work(self) -> None:
+        # Initialise the owned build root before the SSD launcher creates scratch files.
+        WORKSPACE.safe_build_root(self.build_root)
         unmarked = self.root / "unmarked" / "0.15.0"
         unmarked.mkdir(parents=True)
         environment = os.environ.copy()

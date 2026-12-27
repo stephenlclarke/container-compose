@@ -30,7 +30,7 @@ SCRIPT = Path(__file__).with_name("fetch-container-runtime-release.sh")
 class FetchRuntimeTests(unittest.TestCase):
     def test_only_installs_checksum_and_provenance_matched_bytes(self) -> None:
         for case in (
-            "valid", "wrong-repo", "wrong-tag", "draft", "unpublished", "moved-tag",
+            "valid", "metadata", "wrong-runtime-digest", "wrong-repo", "wrong-tag", "draft", "unpublished", "moved-tag",
             "changed-bytes", "bad-provenance", "engine-drift", "guest-drift", "apple-pin",
             "duplicate-pin", "missing-pin", "stack-drift", "consumer-drift",
         ):
@@ -92,7 +92,7 @@ fi
                 gh.chmod(0o755)
                 output = work / "runtime.tar.gz"
                 result = subprocess.run(
-                    ["bash", str(SCRIPT), str(refs), str(output), str(compose_lock)],
+                    ["bash", str(SCRIPT), str(refs), "--check-metadata" if case == "metadata" else str(output), str(compose_lock)],
                     env={
                         "PATH": f"{work}:{os.environ['PATH']}",
                         "SOURCE": source, "TAG": tag, "PRODUCER": producer, "CASE": case,
@@ -100,6 +100,14 @@ fi
                         "DOWNLOAD_MARKER": str(work / "downloaded"),
                         "RELEASE_JSON": json.dumps({
                             "tag_name": tag, "draft": case == "draft", "prerelease": True,
+                            "assets": [{
+                                "name": "container-homebrew-main-release-arm64.tar.gz",
+                                "state": "uploaded",
+                                "size": 7,
+                                "digest": "sha256:" + hashlib.sha256(
+                                    b"wrong" if case == "wrong-runtime-digest" else b"fixture"
+                                ).hexdigest(),
+                            }],
                             "published_at": None if case == "unpublished" else "2026-12-01T00:00:00Z",
                         }),
                         "REF_JSON": json.dumps({
@@ -113,6 +121,9 @@ fi
                 if case == "valid":
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(output.read_bytes(), b"fixture")
+                elif case == "metadata":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(output.exists())
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse(output.exists())

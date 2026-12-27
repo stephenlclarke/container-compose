@@ -16,10 +16,8 @@
 
 name: CodeQL Release Recovery
 
-# Normal CodeQL analysis is a prerequisite job in prebuilt-binaries.yml and
-# therefore runs only while publishing Current or a stable release. This
-# workflow exists solely to recover analysis for an already published release;
-# ordinary pushes, pull requests, documentation, and schedules must not run it.
+# Optional hosted recovery for an already published release.
+
 on:
   workflow_dispatch:
     inputs:

@@ -2100,12 +2100,20 @@ class CodeQLLocalTests(unittest.TestCase):
             destination_object.unlink()
             (destination / tracked_path).write_text("package main\n", encoding="utf-8")
             codeql.verify_exact_checkout(destination, commit)
-            build_output = destination / "Tools/compose-normalizer/compose-normalizer"
-            build_output.write_bytes(b"expected ignored build output")
+            for name in ("compose-normalizer", "compose-volume-initializer-linux-amd64",
+                         "compose-volume-initializer-linux-arm64"):
+                (destination / "Tools/compose-normalizer" / name).write_bytes(b"build output")
+            extra = destination / "Tools/compose-normalizer/unexpected"
+            extra.touch()
+            with self.assertRaisesRegex(codeql.CodeQLError, "untracked paths changed"):
+                codeql.verify_exact_checkout(
+                    destination, commit, expected_untracked=set(codeql.CODEQL_BUILD_OUTPUT_PATHS),
+                )
+            extra.unlink()
             codeql.verify_exact_checkout(
                 destination,
                 commit,
-                expected_untracked={codeql.CODEQL_BUILD_OUTPUT_PATH},
+                expected_untracked=set(codeql.CODEQL_BUILD_OUTPUT_PATHS),
             )
             (destination / "Tools/compose-normalizer/main.go").write_text(
                 "package changed\n",
@@ -2115,7 +2123,7 @@ class CodeQLLocalTests(unittest.TestCase):
                 codeql.verify_exact_checkout(
                     destination,
                     commit,
-                    expected_untracked={codeql.CODEQL_BUILD_OUTPUT_PATH},
+                    expected_untracked=set(codeql.CODEQL_BUILD_OUTPUT_PATHS),
                 )
 
     def test_dry_run_reads_no_token_and_retains_sarif(self) -> None:

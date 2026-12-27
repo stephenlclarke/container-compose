@@ -9,9 +9,10 @@ fi
 for argument in "$@"; do
   case "$argument" in
     --sanitize|--sanitize=*)
-      if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ||
-            -f "$HOME/.config/container-stack/pause-host-tests" ]]; then
-        printf 'SKIP: Swift sanitizer fixtures require a GitHub-hosted runner without a local pause\n' >&2
+      if [[ -f "$HOME/.config/container-stack/pause-host-tests" ]] ||
+        { [[ "${SWIFT_TEST_LOCAL_SANITIZER:-0}" != 1 ]] &&
+          [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; }; then
+        printf 'SKIP: Swift sanitizer requires the hosted runner or the local sanitizer command, without a local pause\n' >&2
         exit 77
       fi
       ;;

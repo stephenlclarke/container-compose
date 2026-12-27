@@ -877,7 +877,7 @@ extension ProcessRunnerTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
 
         let task = Task {
-            _ = try await ComposeNormalizer(fallbackLauncher: launcher.path).normalize(
+            _ = try await ComposeNormalizer(runner: CancellationFixtureRunner(launcher: launcher.path)).normalize(
                 options: ComposeOptions(files: [composeFile.path]),
             )
         }

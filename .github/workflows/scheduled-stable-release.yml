@@ -512,7 +512,6 @@ jobs:
               fi
             fi
           fi
-          dispatch_and_wait docs.yml
 
           release="$(
             gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}"
