@@ -1391,7 +1391,7 @@ recover_unpublished_release_candidate() {
       promotion_parent="$(git -C "${path}" rev-parse --verify -q "${remote_head}^1" || true)"
       if [[ -z "${promotion_parent}" ]] ||
         ! git -C "${path}" merge-base --is-ancestor "${promotion_parent}" "${local_head}" ||
-        ! git -C "${path}" rev-parse "${remote_head}^@" | grep -Fxq "${local_head}"; then
+        ! git -C "${path}" rev-parse "${remote_head}^@" | grep -Fx "${local_head}" >/dev/null; then
         printf 'promoted container-compose candidate is not the reviewed direct merge parent\n' >&2
         exit 1
       fi
@@ -2729,27 +2729,29 @@ cleanup_release_runtime_parent() {
 # is durable. The command substitution runs this function in a subshell; its
 # EXIT trap can therefore remove the exact mktemp result even if interruption
 # occurs in the otherwise unavoidable directory-before-marker interval.
-create_release_runtime_parent() {
+create_release_runtime_parent() (
+  # Bash 5.1 can unwind function locals before running an EXIT trap.
+  # Keep the cleanup state in this private subshell until publication ends.
   local runtime_parent_base="$1"
-  local runtime_parent=""
-  local runtime_parent_published=0
+  created_path=""
+  path_published=0
 
   # shellcheck disable=SC2329
   cleanup_incomplete_release_runtime_parent() {
     local trapped_status=$?
     trap - EXIT
     trap '' HUP INT QUIT TERM
-    if ((trapped_status == 0 && runtime_parent_published != 0)); then
+    if ((trapped_status == 0 && path_published != 0)); then
       return 0
     fi
-    if [[ -n "${runtime_parent}" && -d "${runtime_parent}" ]]; then
-      case "${runtime_parent}" in
+    if [[ -n "${created_path}" && -d "${created_path}" ]]; then
+      case "${created_path}" in
         /private/tmp/c.* | /tmp/c.*)
-          find "${runtime_parent}" -depth -delete
+          find "${created_path}" -depth -delete
           ;;
         *)
           printf 'refusing to remove an incomplete release runtime root outside local temporary storage: %s\n' \
-            "${runtime_parent}" >&2
+            "${created_path}" >&2
           return 1
           ;;
       esac
@@ -2762,16 +2764,16 @@ create_release_runtime_parent() {
   trap 'exit 131' QUIT
   trap 'exit 143' TERM
   trap cleanup_incomplete_release_runtime_parent EXIT
-  runtime_parent="$(mktemp -d "${runtime_parent_base}/c.XXXXXX")"
+  created_path="$(mktemp -d "${runtime_parent_base}/c.XXXXXX")"
   printf 'container-compose release runtime parent v1\n' \
-    >"${runtime_parent}/.container-compose-release-runtime-parent"
-  runtime_parent_published=1
-  printf '%s\n' "${runtime_parent}"
+    >"${created_path}/.container-compose-release-runtime-parent"
+  path_published=1
+  printf '%s\n' "${created_path}"
   # Publication is complete. Ignore a late signal before disarming EXIT so it
-  # cannot outlive this function and expand locals that have left scope.
+  # cannot remove the directory once the caller owns its path.
   trap '' HUP INT QUIT TERM
   trap - EXIT
-}
+)
 
 # Run the candidate-owned gate in a separately supervised process group so a
 # signal sent only to this helper still reaches the wrapper and every release-
@@ -4305,13 +4307,13 @@ ensure_push_boundary() {
   done < <(git -C "${path}" remote)
 
   if [[ "${repo}" == "container" || "${repo}" == "container-builder-shim" ]]; then
-    if ! git -C "${path}" remote get-url --push origin 2>/dev/null | grep -qx 'no_push'; then
+    if ! git -C "${path}" remote get-url --push origin 2>/dev/null | grep -x 'no_push' >/dev/null; then
       printf '%s origin must keep push URL no_push\n' "${repo}" >&2
       exit 1
     fi
   fi
   if [[ "${repo}" == "containerization" ]] && git -C "${path}" remote get-url upstream >/dev/null 2>&1; then
-    if ! git -C "${path}" remote get-url --push upstream 2>/dev/null | grep -qx 'no_push'; then
+    if ! git -C "${path}" remote get-url --push upstream 2>/dev/null | grep -x 'no_push' >/dev/null; then
       printf 'containerization upstream must keep push URL no_push\n' >&2
       exit 1
     fi

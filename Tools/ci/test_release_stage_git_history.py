@@ -268,7 +268,7 @@ class RecoverableStackBuildPolicyTests(unittest.TestCase):
             "make -C release-tools release-gate-hosted", STABLE_RELEASE_WORKFLOW
         )
         self.assertIn(
-            'HAWKEYE="${GITHUB_WORKSPACE}/container-compose/.local/bin/hawkeye"',
+            'RELEASE_GUEST_SHA256: ${{ needs.resolve-candidate.outputs.init_image_sha256 }}',
             STABLE_RELEASE_WORKFLOW,
         )
         self.assertNotIn("nextflow", STABLE_RELEASE_WORKFLOW.lower())
