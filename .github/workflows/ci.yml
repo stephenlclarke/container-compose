@@ -215,7 +215,7 @@ jobs:
   stock_runtime:
     name: Stock Apple Runtime
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy == 'true' || github.ref == 'refs/heads/main'
     runs-on: xcode-27
     timeout-minutes: 45
     env:
@@ -274,8 +274,21 @@ jobs:
       - name: Build and test the stock runtime
         working-directory: container-compose
         run: |
-          swift test --disable-automatic-resolution -Xswiftc -warnings-as-errors
+          swift test --disable-automatic-resolution --enable-code-coverage --no-parallel -Xswiftc -warnings-as-errors
+          xcrun llvm-cov export -format=lcov -instr-profile=.build/debug/codecov/default.profdata \
+            .build/debug/ComposeEngineRuntimeTests.xctest/Contents/MacOS/ComposeEngineRuntimeTests \
+            --sources "$PWD/Sources/ComposeEngineRuntime" > stock.lcov
+          python3 Tools/coverage/lcov-to-sonarqube-generic.py stock.lcov stock.xml
           swift build --disable-automatic-resolution -c release --product compose -Xswiftc -warnings-as-errors
+
+      - name: Retain stock adapter coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: stock-coverage-${{ github.sha }}
+          path: container-compose/stock.xml
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   tool_tests:
     name: Tool Tests (${{ matrix.suite }})
@@ -305,8 +318,8 @@ jobs:
         run: make "${TOOL_TEST_TARGET}"
         working-directory: container-compose
 
-  validate_runtime:
-    name: Validate Runtime
+  enhanced_runtime:
+    name: Enhanced Runtime
     needs:
       - changes
       - resolve-canonical-main
@@ -317,9 +330,7 @@ jobs:
     # integration in the recoverable release graph and use a managed runner
     # here so a host broker disconnect cannot revoke an otherwise valid build.
     runs-on: xcode-27
-    # Cover validation/coverage, CLI smoke, up to two queued maintenance
-    # transactions, this transaction's two scans, and setup overhead.
-    timeout-minutes: 250
+    timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
@@ -339,35 +350,6 @@ jobs:
         with:
           path: container-compose
           fetch-depth: 0
-
-      - name: Checkout canonical main recovery source
-        if: needs.resolve-canonical-main.outputs.restore == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          path: sonar-main-recovery
-          ref: ${{ needs.resolve-canonical-main.outputs.sha }}
-
-      - name: Download retained canonical main coverage
-        if: needs.resolve-canonical-main.outputs.restore == 'true'
-        env:
-          ARTIFACT_RUN_ID: ${{ needs.resolve-canonical-main.outputs.artifact_run_id }}
-          EXPECTED_CANONICAL_MAIN_SHA: ${{ needs.resolve-canonical-main.outputs.sha }}
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          artifact_name="sonar-main-inputs-${EXPECTED_CANONICAL_MAIN_SHA}"
-          if [[ ! "${ARTIFACT_RUN_ID}" =~ ^[0-9]+$ ]]; then
-            printf 'canonical main artifact run is invalid: %s\n' "${ARTIFACT_RUN_ID:-missing}" >&2
-            exit 1
-          fi
-          gh run download "${ARTIFACT_RUN_ID}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --name "${artifact_name}" \
-            --dir sonar-main-recovery
-          test -s sonar-main-recovery/coverage.xml
-          test -s sonar-main-recovery/Tools/compose-normalizer/coverage.out
 
       - name: Link Compose against the published fork libraries
         working-directory: container-compose
@@ -521,6 +503,100 @@ jobs:
         env:
           HAWKEYE_AUTO_INSTALL: "1"
 
+      - name: Run built CLI smoke
+        if: >
+          github.ref == 'refs/heads/main' ||
+          github.ref_type == 'tag' ||
+          github.event_name == 'workflow_dispatch'
+        timeout-minutes: 10
+        run: make cli-smoke-built
+        working-directory: container-compose
+        env:
+          HAWKEYE_AUTO_INSTALL: "1"
+
+      - name: Retain enhanced coverage for this run
+        if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: enhanced-coverage-${{ github.sha }}
+          path: |
+            container-compose/coverage.xml
+            container-compose/Tools/compose-normalizer/coverage.out
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  validate_runtime:
+    name: Validate Runtime
+    needs:
+      - changes
+      - enhanced_runtime
+      - stock_runtime
+      - resolve-canonical-main
+    if: >
+      (needs.changes.outputs.runtime == 'true' || github.ref == 'refs/heads/main') &&
+      needs.resolve-canonical-main.result == 'success'
+    # Keep both compilers parallel. A scanner retry needs only the reports.
+    runs-on: ${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && 'macos-26' || 'ubuntu-24.04' }}
+    timeout-minutes: 250
+    steps:
+      - name: Checkout container-compose
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: container-compose
+          fetch-depth: 0
+
+      - name: Checkout canonical main recovery source
+        if: needs.resolve-canonical-main.outputs.restore == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          path: sonar-main-recovery
+          ref: ${{ needs.resolve-canonical-main.outputs.sha }}
+
+      - name: Download retained canonical main coverage
+        if: needs.resolve-canonical-main.outputs.restore == 'true'
+        env:
+          ARTIFACT_RUN_ID: ${{ needs.resolve-canonical-main.outputs.artifact_run_id }}
+          EXPECTED_CANONICAL_MAIN_SHA: ${{ needs.resolve-canonical-main.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact_name="sonar-main-inputs-${EXPECTED_CANONICAL_MAIN_SHA}"
+          if [[ ! "${ARTIFACT_RUN_ID}" =~ ^[0-9]+$ ]]; then
+            printf 'canonical main artifact run is invalid: %s\n' "${ARTIFACT_RUN_ID:-missing}" >&2
+            exit 1
+          fi
+          gh run download "${ARTIFACT_RUN_ID}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --name "${artifact_name}" \
+            --dir sonar-main-recovery
+          test -s sonar-main-recovery/coverage.xml
+          test -s sonar-main-recovery/Tools/compose-normalizer/coverage.out
+
+      - name: Download stock adapter coverage
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: stock-coverage-${{ github.sha }}
+          path: reports
+
+      - name: Download enhanced coverage
+        if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: enhanced-coverage-${{ github.sha }}
+          path: container-compose
+
+      - name: Validate stock coverage and combine the two runtime reports
+        working-directory: container-compose
+        run: |
+          args=()
+          if [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF_TYPE" == tag ]]; then
+            args+=(coverage.xml)
+          fi
+          python3 Tools/coverage/merge-runtime-coverage.py ../reports/stock.xml "${args[@]}"
+
       - name: Retain canonical Sonar inputs
         if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -532,17 +608,6 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 90
-
-      - name: Run built CLI smoke
-        if: >
-          github.ref == 'refs/heads/main' ||
-          github.ref_type == 'tag' ||
-          github.event_name == 'workflow_dispatch'
-        timeout-minutes: 10
-        run: make cli-smoke-built
-        working-directory: container-compose
-        env:
-          HAWKEYE_AUTO_INSTALL: "1"
 
       - name: Cache SonarQube packages
         if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
