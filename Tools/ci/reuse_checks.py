@@ -66,7 +66,7 @@ def trusted(run, head, tree, event, workflow):
     )
 
 
-def passed(jobs, run, key):
+def passed(jobs, run, key, *, link_only=False):
     name, *required = STEPS[key]
     matches = [j for j in jobs if j["name"] == name]
     if len(matches) != 1:
@@ -74,9 +74,11 @@ def passed(jobs, run, key):
     job = matches[0]
     label = "xcode-27" if key in FILES else "macos-26" if key == "style" else "ubuntu-24.04"
     successful = {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
+    if link_only:
+        required = (*MAC, "Checkout container-compose")
     return (
         job["run_id"] == run["id"] and job["head_sha"] == run["head_sha"]
-        and job["status"] == "completed" and job["conclusion"] == "success"
+        and job["status"] == "completed" and (job["conclusion"] == "success" or (link_only and job["conclusion"] == "failure"))
         and job["labels"] == [label] and (job.get("runner_name") or "").startswith("GitHub Actions ")
         and set(required) <= successful
         and (key != "enhanced" or LINK in successful or RESTORED in successful)
@@ -158,7 +160,9 @@ def inspect_run(run, tree, parents, directory, wanted, *, jobs=None):
         jobs = api(prefix + "/jobs?filter=latest&per_page=100")["jobs"]
     if not passed(jobs, run, "receipt"):
         return set()
-    eligible = {key for key in wanted if passed(jobs, run, key)}
+    eligible = {key for key in wanted - {"link"} if passed(jobs, run, key)}
+    if "link" in wanted and passed(jobs, run, "enhanced", link_only=True):
+        eligible.add("link")
     eligible.update(key for key in wanted & FILES.keys() if retained_profile(jobs, key))
     if not eligible:
         return set()
@@ -203,8 +207,18 @@ def unchanged_runtime(base, sha):
 
 
 def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=False):
-    wanted = {"style"} if workflow == "quality" else set(STEPS) - {"style", "receipt"}
+    wanted = {"style"} if workflow == "quality" else (set(STEPS) - {"style", "receipt"}) | {"link"}
     candidates = []
+    # A squash loses the PR parent. Reconstruct it only for an unambiguous
+    # GitHub merge. The checkout receipt must still prove both parents.
+    if not is_pr and len(parents) == 1 and (tag or parents[0] == base):
+        heads = [pr["head"]["sha"] for pr in api(f"commits/{sha}/pulls")
+                 if pr["merged_at"] and pr["merge_commit_sha"] == sha
+                 and pr["base"]["ref"] == "main" and pr["base"]["sha"] == parents[0]
+                 and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"] == REPO
+                 and pr["user"]["login"] == OWNER]
+        if len(heads) == 1 and re.fullmatch("[0-9a-f]{40}", heads[0]):
+            parents = [parents[0], heads[0]]
     if tag:
         candidates.append(("push", sha))
     if not is_pr and len(parents) == 2 and (tag or base is None or parents[0] == base):
@@ -227,7 +241,7 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
         if run["conclusion"] == "failure":
             jobs = api(f"actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100")["jobs"]
             wanted.difference_update({key for key in wanted if any(
-                job["name"] == STEPS[key][0] and job["conclusion"] not in {"success", "skipped"}
+                key != "link" and job["name"] == STEPS[key][0] and job["conclusion"] not in {"success", "skipped"}
                 for job in jobs)})
         for key in inspect_run(run, tree, parents, directory, wanted, jobs=jobs):
             selected[key] = run["id"]
@@ -242,6 +256,8 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
         if runs and trusted(runs[0], base, base_tree, "push", "ci"):
             for key in inspect_run(runs[0], base_tree, [], directory, profiles):
                 selected[key] = runs[0]["id"]
+    if "enhanced" in selected:
+        selected.pop("link", None)
     return selected
 
 
@@ -271,7 +287,7 @@ def main():
     matrix = [{"suite": key, "target": f"{key}-tools-test"} for key in SUITES if key not in selected]
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print(f"tree={tree}", file=output)
-        for key in sorted(STEPS.keys() - {"receipt"}):
+        for key in sorted((STEPS.keys() - {"receipt"}) | {"link"}):
             print(f"{key}={str(key in selected).lower()}", file=output)
         print(f"matrix={json.dumps({'include': matrix})}", file=output)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:

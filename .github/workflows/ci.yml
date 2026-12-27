@@ -55,6 +55,7 @@ jobs:
       source: ${{ steps.previous.outputs.source }}
       stock: ${{ steps.previous.outputs.stock }}
       enhanced: ${{ steps.previous.outputs.enhanced }}
+      link: ${{ steps.previous.outputs.link }}
       ci: ${{ steps.previous.outputs.ci }}
       release: ${{ steps.previous.outputs.release }}
       matrix: ${{ steps.previous.outputs.matrix }}
@@ -392,7 +393,7 @@ jobs:
 
       - name: Check for a successful link in this run
         id: link
-        if: github.run_attempt > 1
+        if: github.run_attempt > 1 && needs.changes.outputs.link != 'true'
         working-directory: container-compose
         env:
           GH_TOKEN: ${{ github.token }}
@@ -400,11 +401,11 @@ jobs:
         run: python3 Tools/ci/reuse_checks.py link
 
       - name: Confirm verified static link
-        if: steps.link.outputs.verified == 'true'
-        run: echo 'Reused the successful static link from an earlier attempt of this run.' >> "$GITHUB_STEP_SUMMARY"
+        if: steps.link.outputs.verified == 'true' || needs.changes.outputs.link == 'true'
+        run: echo 'Reused the successful static link for this checkout.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Link Compose against the published fork libraries
-        if: steps.link.outputs.verified != 'true'
+        if: steps.link.outputs.verified != 'true' && needs.changes.outputs.link != 'true'
         working-directory: container-compose
         env:
           GH_TOKEN: ${{ github.token }}

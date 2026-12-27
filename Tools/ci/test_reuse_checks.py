@@ -95,6 +95,38 @@ class ReuseTests(unittest.TestCase):
         self.jobs["enhanced"]["steps"][-1]["conclusion"] = "skipped"
         self.assertEqual(set(self.select()), {"release", "stock", "source"})
 
+    def test_squash_still_requires_one_exact_merged_pr_and_tested_parents(self):
+        pr = dict(merged_at="time", merge_commit_sha=MERGED, user=dict(login=rc.OWNER),
+                  head=dict(sha=HEAD, repo=dict(full_name=rc.REPO)),
+                  base=dict(ref="main", sha=BASE, repo=dict(full_name=rc.REPO)))
+        def squash(records):
+            def api(path, raw=False):
+                return records if path == f"commits/{MERGED}/pulls" else self.api(path, raw)
+            with patch.object(rc, "api", api), patch.object(rc, "unchanged_runtime", return_value=False):
+                return rc.select("ci", MERGED, TREE, [BASE], self.folder, False, base=BASE)
+        self.assertIn("stock", squash([pr]))
+        for records in ([], [pr, pr], [dict(pr, merged_at=None)], [dict(pr, merge_commit_sha=TESTED)],
+                        [dict(pr, user=dict(login="other"))], [dict(pr, base=dict(pr["base"], sha=HEAD))],
+                        [dict(pr, head=dict(pr["head"], repo=dict(full_name="other/fork")))]):
+            self.assertEqual(squash(records), {})
+        self.commit["parents"].reverse()
+        self.assertEqual(squash([pr]), {})
+
+    def test_verified_link_survives_report_loss_or_later_test_failure(self):
+        job = self.jobs["enhanced"]
+        job["steps"].append(dict(name="Checkout container-compose", conclusion="success"))
+        self.artifacts[2]["expired"] = True
+        self.assertEqual(set(self.select()), {"ci", "release", "source", "stock", "link"})
+        self.run_info["conclusion"] = job["conclusion"] = "failure"
+        self.assertIn("link", self.select())
+        job["steps"][-2]["conclusion"] = "failure"
+        self.assertNotIn("link", self.select())
+        job["steps"][-2]["conclusion"] = "success"
+        self.commit["tree"]["sha"] = HEAD
+        self.assertNotIn("link", self.select())
+        self.assertIn("needs.changes.outputs.link != 'true'", CI)
+        self.assertIn("link: ${{ steps.previous.outputs.link }}", CI)
+
     def test_retry_keeps_only_a_proven_link_in_the_same_run(self):
         job = self.jobs["enhanced"]
         job.update(run_attempt=1, conclusion="failure")

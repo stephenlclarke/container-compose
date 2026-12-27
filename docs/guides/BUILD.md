@@ -478,7 +478,8 @@ Run `make upstream-divergence-report` before upstream handoff, runtime-stack pro
 The PR runs both runtime profiles with coverage when runtime validation is
 selected. A merge to main can use the successful source, tool, style and
 runtime checks for the exact Git tree tested on the same two parents.
-A tag can use evidence for the same main commit. Only successful jobs from completed
+For squash merges, GitHub must identify one merged PR with the same base
+and head as the tested checkout. A tag can use evidence for the same main commit. Only successful jobs from completed
 owner runs in this repository qualify. A failed sibling job does not
 invalidate successful jobs. A failed or missing checkout receipt does. The workflow
 summary links each reused check to its original run.
@@ -495,7 +496,9 @@ The next run checks the digest again. Manual CI dispatch requests fresh checks.
 Use **Re-run failed jobs** for a failed stage of an existing run.
 If a later enhanced test fails, the retry checks the previous attempt of
 that run for a successful static link and CLI version check on the same
-checkout with the pinned Xcode. It needs no extra Mac or cached executable.
+checkout with the pinned Xcode. When coverage expires or tests fail after
+a successful link, a matching merge or tag can also reuse the link check
+while regenerating the report. No cached executable is needed.
 
 Documentation-only pushes validate documentation without starting either
 runtime or publishing a Current package. Main and tag scans keep their own
