@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+##===----------------------------------------------------------------------===##
+## Copyright © 2026 container-compose project authors.
+##
+## Licensed under the Apache License, Version 2.0 (the "License");
+## you may not use this file except in compliance with the License.
+## You may obtain a copy of the License at
+##
+##   https://www.apache.org/licenses/LICENSE-2.0
+##
+## Unless required by applicable law or agreed to in writing, software
+## distributed under the License is distributed on an "AS IS" BASIS,
+## WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+## See the License for the specific language governing permissions and
+## limitations under the License.
+##===----------------------------------------------------------------------===##
+
+"""Recover independently successful PR jobs for a protected main merge."""
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import zipfile
+
+OWNER = "stephenlclarke"
+SHA = re.compile(r"[a-f0-9]{40}")
+LIMIT = 32 * 1024 * 1024
+
+
+def request(endpoint, raw=False):
+    response = subprocess.run(["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{endpoint}"],
+                              capture_output=True, check=True, timeout=30)
+    return response.stdout if raw else json.loads(response.stdout)
+
+
+def coverage(asset, paths, destination):
+    if not 0 < asset["size_in_bytes"] <= LIMIT:
+        return False
+    data = request(f"actions/artifacts/{int(asset['id'])}/zip", raw=True)
+    if len(data) != asset["size_in_bytes"] or "sha256:" + hashlib.sha256(data).hexdigest() != asset["digest"]:
+        return False
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if len(archive.namelist()) != len(set(archive.namelist())):
+            return False
+        reports = {}
+        for name in paths:
+            if name not in {"coverage.xml", "coverage.lcov", "coverage.out", "coverage-reports/unit/coverage.lcov"}:
+                return False
+            if not 0 < archive.getinfo(name).file_size <= LIMIT:
+                return False
+            reports[name] = archive.read(name)
+    destination.mkdir()
+    for name, content in reports.items():
+        output = destination / name
+        output.parent.mkdir(exist_ok=True, parents=True)
+        output.write_bytes(content)
+    return True
+
+
+def passed(jobs, run, rule):
+    matches = [j for j in jobs if j["name"] == rule["job"]]
+    if len(matches) != 1:
+        return False
+    job = matches[0]
+    return (job["run_id"] == run["id"] and job["head_sha"] == run["head_sha"]
+            and job["status"] == "completed" and job["conclusion"] == "success"
+            and job["labels"] == rule["labels"]
+            and (job.get("runner_name") or "").startswith(rule.get("runner", "GitHub Actions "))
+            and set(rule["steps"]) <= {s["name"] for s in job["steps"] if s["conclusion"] == "success"})
+
+
+def recover(repo, workflow, spec, sha, before, destination):
+    if not repo.startswith(OWNER + "/") or not SHA.fullmatch(sha) or not SHA.fullmatch(before):
+        return {}
+    merge = request(f"git/commits/{sha}")
+    parents = [p["sha"] for p in merge["parents"]]
+    if len(parents) != 2 or parents[0] != before or merge["sha"] != sha:
+        return {}
+    head, tree = parents[1], merge["tree"]["sha"]
+    runs = request(f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=1")["workflow_runs"]
+    if not runs:
+        return {}
+    run = runs[0]
+    if not (run["event"] == "pull_request" and run["path"] == f".github/workflows/{workflow}"
+            and run["repository"]["full_name"] == run["head_repository"]["full_name"] == repo
+            and run["actor"]["login"] == run["triggering_actor"]["login"] == OWNER
+            and run["head_sha"] == run["head_commit"]["id"] == head
+            and run["status"] == "completed" and run["conclusion"] in {"success", "failure"}):
+        return {}
+    prefix = f"actions/runs/{int(run['id'])}"
+    artifacts = request(prefix + "/artifacts?per_page=100")["artifacts"]
+    matches = [a for a in artifacts if not a["expired"] and a["workflow_run"]["id"] == run["id"]
+               and re.fullmatch(re.escape(spec["prefix"]) + "[0-9a-f]{40}", a["name"])]
+    if len(matches) != 1:
+        return {}
+    artifact = matches[0]
+    tested = artifact["name"][-40:]
+    if spec.get("head"):
+        if tested != head or run["head_commit"]["tree_id"] != tree:
+            return {}
+    else:
+        checkout = request(f"git/commits/{tested}")
+        if (checkout["sha"] != tested or checkout["tree"]["sha"] != tree
+                or [p["sha"] for p in checkout["parents"]] != parents):
+            return {}
+    jobs = request(prefix + "/jobs?filter=latest&per_page=100")["jobs"]
+    verified = {k: run["id"] for k, rule in spec["checks"].items() if passed(jobs, run, rule)}
+    if "test" in verified and spec.get("files"):
+        try:
+            if not coverage(artifact, spec["files"], destination):
+                del verified["test"]
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, zipfile.BadZipFile, subprocess.SubprocessError):
+            del verified["test"]
+    return verified
+
+
+def main():
+    env = os.environ
+    spec = json.loads(env["SPEC"])
+    verified = {}
+    repo = env["GITHUB_REPOSITORY"]
+    if env["GITHUB_EVENT_NAME"] == "push" and env["GITHUB_REF"] == "refs/heads/main" and repo == OWNER + "/" + spec["repo"]:
+        try:
+            verified = recover(repo, spec["workflow"], spec, env["GITHUB_SHA"], env["BEFORE"],
+                               Path(env["RUNNER_TEMP"]) / "verified-reports")
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            print(f"::warning::PR evidence unavailable ({type(exc).__name__}). Running fresh checks.")
+    with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        for key in spec["checks"]:
+            print(f"{key}={str(key in verified).lower()}", file=output)
+    with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+        for key, run in verified.items():
+            print(f"- Verified {key} from [PR run {run}](https://github.com/{repo}/actions/runs/{run}).", file=summary)
+
+
+if __name__ == "__main__":
+    main()

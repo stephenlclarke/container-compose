@@ -1,0 +1,32 @@
+name: Verify family PR checks
+description: Check the tested tree, job and report digest before reusing successful work on main.
+inputs:
+  spec:
+    description: Fixed repository, workflow, check names, runner labels and report paths
+    required: true
+outputs:
+  test:
+    description: Successful test with verified report files when requested
+    value: ${{ steps.check.outputs.test }}
+  stock:
+    description: Successful stock test
+    value: ${{ steps.check.outputs.stock }}
+  address:
+    description: Successful address sanitizer
+    value: ${{ steps.check.outputs.address }}
+  thread:
+    description: Successful thread sanitizer
+    value: ${{ steps.check.outputs.thread }}
+  style:
+    description: Successful style check
+    value: ${{ steps.check.outputs.style }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BEFORE: ${{ github.event.before }}
+        SPEC: ${{ inputs.spec }}
+      run: python3 -I "$GITHUB_ACTION_PATH/verify.py"

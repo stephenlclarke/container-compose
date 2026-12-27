@@ -1016,3 +1016,14 @@ If a push fails, retry with the same set ID. The command reads the remote
 refs again. It skips confirmed commits and refuses divergent history. Each
 attempt is recorded under
 `~/Library/Caches/container-compose/stack/sets/<id>/<branch>/`.
+
+### Other Container repositories
+
+The family workflows pin the `.github/actions/verified-checks` action to
+a full Compose commit. Each caller lists its own workflow, test steps,
+runner labels and permitted reports. On a push to main the action checks
+the two parents and compares the tested tree with the merge. For jobs
+that check out the PR head directly, the head tree must match instead.
+It reads only the named coverage files. A missing or invalid result
+leaves the corresponding job selected. Run
+`python3 -B -m unittest Tools.ci.test_family_checks` before updating a pin.
