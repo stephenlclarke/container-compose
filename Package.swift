@@ -70,6 +70,16 @@ let pluginRuntimeDependencies: [Target.Dependency] = enhancedRuntime
     ? ["ComposeContainerRuntime"]
     : ["ComposeEngineRuntime"]
 
+/// Only the enhanced profile links the native Container provider.
+/// New runtime-neutral Core suites run in both profiles by default.
+let enhancedCoreTestSources = [
+    "ComposeOrchestratorCopyExportCommitTests.swift",
+    "ComposeOrchestratorRuntimeAdapterTests.swift",
+    "ComposeProviderTestSupport.swift",
+    "ComposeProviderModelTestSupport.swift",
+    "ExternalConfigStoreTests.swift",
+]
+
 let runtimeTargets: [Target] = enhancedRuntime
     ? [
         .target(
@@ -93,22 +103,9 @@ let runtimeTargets: [Target] = enhancedRuntime
             swiftSettings: runtimeSwiftSettings,
         ),
         .testTarget(
-            name: "ComposeCoreTests",
-            dependencies: [
-                "ComposeCore",
-                "ComposeContainerRuntime",
-                .product(name: "ContainerResource", package: "container"),
-                .product(name: "ContainerizationArchive", package: "containerization"),
-                .product(name: "ContainerizationExtras", package: "containerization"),
-            ],
-            path: "Tests/ComposeCoreTests",
-            resources: [
-                .process("Fixtures"),
-            ],
-        ),
-        .testTarget(
             name: "ComposeContainerRuntimeTests",
             dependencies: [
+                "ComposeTestStorage",
                 "ComposeContainerRuntime",
                 "ComposeRuntimeSPI",
                 .product(name: "ContainerResource", package: "container"),
@@ -132,6 +129,7 @@ let runtimeTargets: [Target] = enhancedRuntime
         .testTarget(
             name: "ComposeEngineRuntimeTests",
             dependencies: [
+                "ComposeTestStorage",
                 "ComposeEngineRuntime",
                 "ComposeRuntimeSPI",
                 .product(name: "ContainerEngineWire", package: "container-engine-api"),
@@ -193,13 +191,30 @@ let package = Package(
         .testTarget(
             name: "ComposeRuntimeSPITests",
             dependencies: [
+                "ComposeTestStorage",
                 "ComposeRuntimeSPI",
             ],
             path: "Tests/ComposeRuntimeSPITests",
         ),
         .testTarget(
+            name: "ComposeCoreTests",
+            dependencies: [
+                "ComposeTestStorage", "ComposeCore",
+                .product(name: "ContainerizationArchive", package: "containerization"),
+                .product(name: "ContainerizationExtras", package: "containerization"),
+            ] + (enhancedRuntime ? [
+                "ComposeContainerRuntime",
+                .product(name: "ContainerResource", package: "container"),
+            ] : []),
+            path: "Tests/ComposeCoreTests",
+            exclude: enhancedRuntime ? [] : enhancedCoreTestSources,
+            resources: [.process("Fixtures")],
+            swiftSettings: runtimeSwiftSettings,
+        ),
+        .testTarget(
             name: "ComposePluginTests",
             dependencies: [
+                "ComposeTestStorage",
                 "ComposeCore",
                 "ComposePlugin",
             ],
@@ -209,12 +224,17 @@ let package = Package(
         .testTarget(
             name: "ComposeRuntimeTests",
             dependencies: [
+                "ComposeTestStorage",
                 "ComposeCore",
             ],
             path: "Tests/ComposeRuntimeTests",
             resources: [
                 .copy("Fixtures"),
             ],
+        ),
+        .target(
+            name: "ComposeTestStorage",
+            path: "Tests/ComposeTestStorage",
         ),
     ] + runtimeTargets,
 )

@@ -9,7 +9,7 @@
     "sdk": "b57cfc491bdb4fd38c1c044fa558b2578fb560d630219a82f76b9b181f45789c",
     "architecture": "arm64"
   },
-  "manifest": "f74ddb486ead33afcd8293c8ab8768ba092507042c49800f7b53a282d866e970",
+  "manifest": "56c9a95285af64ebc4ae84493634f22d27e30949ccc22e89678ffbdeaabc759d",
   "resolved": "0580bc39d69c813e15faacc3f17f2690a1774a57eeca49dd77cbb6d3ac9f1bb2",
   "layers": {
     "container": {

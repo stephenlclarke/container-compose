@@ -21,67 +21,91 @@ import Foundation
 
 extension EngineRuntimeProvider: ComposeRuntimeContainerLaunching {
     public func launchContainer(_ request: ComposeRuntimeContainerLaunchRequest) async throws -> Int32 {
-        var launch = try await prepareLaunch(request.arguments)
-        // A detached service must enter the Engine's start path. Apple creates
-        // the guest, then the Engine reconciles /etc/hosts across running peers.
-        let startThroughEngine = request.command == .run && launch.serviceName != nil
-        if startThroughEngine, let detach = launch.detach {
-            launch.arguments.remove(at: detach)
+        if let configuration = request.configuration {
+            return try await launchPreparedContainer(request, configuration: configuration)
+        }
+        var arguments = try await healthLaunchArguments(request.arguments)
+        let launch = try Self.nativeLaunch(arguments)
+        // Start detached services through the Engine so it reconciles peer /etc/hosts entries.
+        let service = request.command == .run ? launch.serviceName : nil
+        if service != nil, let index = launch.detachIndex {
+            arguments.remove(at: index)
         }
         let result = try await runner.run(
             environmentLauncher,
-            [containerBinary, startThroughEngine ? "create" : request.command.rawValue] + launch.arguments,
+            [containerBinary, service == nil ? request.command.rawValue : "create"] + arguments,
             workingDirectory: nil,
             environment: nil,
-            io: request.command == .run && launch.detach == nil
+            io: request.command == .run && !launch.detached
                 ? .inherited
                 : .captured(input: nil)
         )
-        if result.succeeded, startThroughEngine, let name = launch.serviceName {
-            try await startContainer(id: name)
+        if result.succeeded, let service {
+            try await startContainer(id: service)
         }
         return result.status
     }
 
-    private struct Launch {
-        var arguments: [String]
-        var detach: Int?
+    static let originalImageReferenceLabel = ComposeNativeImageProvenance.label
+
+    private struct NativeLaunch {
+        var detached = false
+        var detachIndex: Int?
         var name: String?
         var isService = false
 
         var serviceName: String? {
-            isService && detach != nil ? name : nil
-        }
-
-        mutating func recordOption(at index: Int) {
-            let option = arguments[index]
-            if option == "--detach" {
-                detach = index
-            }
-            guard arguments.indices.contains(index + 1) else { return }
-            let value = arguments[index + 1]
-            if option == "--name" {
-                name = value
-            }
-            if option == "--label", value == "\(ComposeRuntimeLabels.oneOff)=false" {
-                isService = true
-            }
+            isService && detachIndex != nil ? name : nil
         }
     }
 
-    private func prepareLaunch(_ arguments: [String]) async throws -> Launch {
-        var launch = Launch(arguments: arguments)
-        var index = launch.arguments.startIndex
-        while index < launch.arguments.endIndex {
-            if launch.arguments[index] == "--volume", launch.arguments.indices.contains(index + 1) {
-                if let replacement = try await managedShortVolume(launch.arguments[index + 1]) {
-                    launch.arguments[index + 1] = replacement
+    /// Inspect native options only. Guest arguments may contain the same flags.
+    private static func nativeLaunch(_ arguments: [String]) throws -> NativeLaunch {
+        var launch = NativeLaunch()
+        var index = 0
+        while index < arguments.count {
+            let argument = arguments[index]
+            guard argument != "--", argument.hasPrefix("-") else { break }
+            let next = arguments.indices.contains(index + 1) ? arguments[index + 1] : nil
+            switch argument {
+            case "--name": launch.name = next
+            case "--label" where next == "\(ComposeRuntimeLabels.oneOff)=false": launch.isService = true
+            case "--detach", "-d":
+                launch.detached = true
+                launch.detachIndex = index
+            default: break
+            }
+            if argument.hasPrefix("--") {
+                index += containerLaunchValueOptions.contains(argument) ? 2 : 1
+                continue
+            }
+            for flag in argument.dropFirst() {
+                if "aceklmpuvw".contains(flag) {
+                    break
+                }
+                if flag == "d" {
+                    launch.detached = true
+                }
+            }
+            let takesNext = try shortOptionConsumesNext(argument, next: next)
+            index += takesNext ? 2 : 1
+        }
+        return launch
+    }
+
+    func nativeHealthFreeArguments(_ arguments: [String]) async throws -> [String] {
+        var result = arguments
+        var index = result.startIndex
+        while index < result.endIndex {
+            if result[index] == "--volume", result.indices.contains(index + 1) {
+                if let replacement = try await managedShortVolume(result[index + 1]) {
+                    result[index + 1] = replacement
                 }
                 index += 2
                 continue
             }
-            if launch.arguments[index] == "--mount", launch.arguments.indices.contains(index + 1) {
-                let fields = launch.arguments[index + 1].split(separator: ",", omittingEmptySubsequences: false)
+            if result[index] == "--mount", result.indices.contains(index + 1) {
+                let fields = result[index + 1].split(separator: ",", omittingEmptySubsequences: false)
                 let type = fields.first { $0.hasPrefix("type=") }?.dropFirst("type=".count)
                 let source = fields.first { $0.hasPrefix("source=") }?.dropFirst("source=".count)
                 if type == "volume", let source, !source.isEmpty,
@@ -90,15 +114,23 @@ extension EngineRuntimeProvider: ComposeRuntimeContainerLaunching {
                        source: String(source)
                    )
                 {
-                    launch.arguments[index + 1] = replacement
+                    result[index + 1] = replacement
                 }
                 index += 2
                 continue
             }
-            let argument = launch.arguments[index]
-            launch.recordOption(at: index)
-            if Self.containerLaunchValueOptions.contains(argument) {
-                index += launch.arguments.indices.contains(index + 1) ? 2 : 1
+            let argument = result[index]
+            if argument == "--" {
+                break
+            }
+            try Self.rejectImageReferenceLabel(
+                option: argument, next: result.indices.contains(index + 1) ? result[index + 1] : nil
+            )
+            let shortValue = try Self.shortOptionConsumesNext(
+                argument, next: result.indices.contains(index + 1) ? result[index + 1] : nil
+            )
+            if Self.containerLaunchValueOptions.contains(argument) || shortValue {
+                index += result.indices.contains(index + 1) ? 2 : 1
                 continue
             }
             if argument.hasPrefix("-") {
@@ -110,26 +142,20 @@ extension EngineRuntimeProvider: ComposeRuntimeContainerLaunching {
             // unchanged, even when it resembles a Container CLI mount option.
             break
         }
-        return launch
+        return try ComposeNativeImageProvenance.arguments(result)
     }
 
-    private static let containerLaunchValueOptions: Set<String> = [
-        "--add-host", "--annotation", "--blkio", "--cap-add", "--cap-drop",
-        "--cgroup-parent", "--cgroupns", "--cpu-period", "--cpu-quota",
-        "--cpu-shares", "--cpus", "--cpuset-cpus", "--device",
-        "--device-cgroup-rule", "--dns", "--dns-option", "--dns-search",
-        "--domainname", "--entrypoint", "--env",
-        "--env-file", "--expose", "--gpus", "--group-add", "--hostname",
-        "--health-cmd", "--health-interval", "--health-retries",
-        "--health-start-interval", "--health-start-period", "--health-timeout",
-        "--init-image", "--ipc", "--isolation", "--label", "--log-driver",
-        "--log-opt", "--memory", "--memory-reservation", "--memory-swap",
-        "--name", "--network", "--oom-score-adj", "--pid", "--pids-limit",
-        "--platform", "--publish", "--restart", "--restart-delay",
-        "--restart-window", "--runtime", "--security-opt", "--shm-size",
-        "--stop-signal", "--stop-timeout", "--sysctl", "--tmpfs", "--ulimit",
-        "--user", "--userns", "--uts", "--workdir",
-    ]
+    /// Short flags may be grouped; a valued option consumes the remainder or
+    /// the following token. Never treat its value as the image operand.
+    static func shortOptionConsumesNext(_ argument: String, next: String?) throws -> Bool {
+        try ComposeNativeImageProvenance.shortOptionConsumesNext(argument, next: next)
+    }
+
+    static func rejectImageReferenceLabel(option: String, next: String?) throws {
+        try ComposeNativeImageProvenance.rejectReservedLabel(option: option, next: next)
+    }
+
+    static let containerLaunchValueOptions = ComposeNativeImageProvenance.valueOptions
 
     private func managedShortVolume(_ value: String) async throws -> String? {
         let fields = value.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
