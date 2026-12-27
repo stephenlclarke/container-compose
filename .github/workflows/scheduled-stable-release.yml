@@ -42,11 +42,6 @@ on:
         required: false
         default: ""
         type: string
-      soak_override_reason:
-        description: "Exceptional milestone-only Current soak override"
-        required: false
-        default: ""
-        type: string
 
 permissions:
   actions: read
@@ -67,7 +62,6 @@ jobs:
       intent: ${{ steps.request.outputs.intent }}
       maintenance_reason: ${{ steps.request.outputs.maintenance_reason }}
       security_reason: ${{ steps.request.outputs.security_reason }}
-      soak_override_reason: ${{ steps.request.outputs.soak_override_reason }}
       reason: ${{ steps.decision.outputs.reason }}
     steps:
       - name: Checkout release controls
@@ -82,7 +76,6 @@ jobs:
           INTENT: ${{ inputs.intent || 'milestone' }}
           REASON: ${{ inputs.reason || '' }}
           SELECTOR: ${{ inputs.version_selector || 'auto' }}
-          SOAK_OVERRIDE_REASON: ${{ inputs.soak_override_reason || '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -96,13 +89,11 @@ jobs:
             --intent "${INTENT}" \
             --selector="${SELECTOR}" \
             --reason "${REASON}" \
-            --soak-override-reason "${SOAK_OVERRIDE_REASON}" \
             "${existing_release_argument[@]}")"
           INTENT="$(jq -r '.intent' <<<"${request}")"
           SELECTOR="$(jq -r '.selector' <<<"${request}")"
           maintenance_reason="$(jq -r '.maintenance_reason' <<<"${request}")"
           security_reason="$(jq -r '.security_reason' <<<"${request}")"
-          SOAK_OVERRIDE_REASON="$(jq -r '.soak_override_reason' <<<"${request}")"
           requested_selector="${SELECTOR}"
           case "${SELECTOR}" in
             auto)
@@ -141,17 +132,13 @@ jobs:
             printf 'intent=%s\n' "${INTENT}"
             printf 'maintenance_reason=%s\n' "${maintenance_reason}"
             printf 'security_reason=%s\n' "${security_reason}"
-            printf 'soak_override_reason=%s\n' "${SOAK_OVERRIDE_REASON}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Require a soaked, changed Current build
+      - name: Require a verified, changed Current build
         id: decision
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          RELEASE_INTENT: ${{ steps.request.outputs.intent }}
           SELECTED_SELECTOR: ${{ steps.request.outputs.selector }}
-          SOAK_OVERRIDE_REASON: ${{ steps.request.outputs.soak_override_reason }}
         shell: bash
         run: |
           set -euo pipefail
@@ -230,11 +217,6 @@ jobs:
             --latest-stable-sha "${latest_stable_sha}" > "${decision_file}"
           should_release="$(jq -r '.should_release' "${decision_file}")"
           reason="$(jq -r '.reason' "${decision_file}")"
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" &&
-            ("${RELEASE_INTENT}" != "milestone" || -n "${SOAK_OVERRIDE_REASON}") ]]; then
-            should_release=true
-            reason="Manual ${RELEASE_INTENT} release request passed immutable Current authority preflight."
-          fi
           if [[ "${should_release}" == "true" && -z "${SELECTED_SELECTOR}" ]]; then
             should_release=false
             reason="Current is newer, but Conventional Commit history contains no release-producing change."
@@ -244,7 +226,7 @@ jobs:
           printf '%s\n' "${reason}" >> "$GITHUB_STEP_SUMMARY"
 
   release:
-    name: Promote Soaked Stable Release
+    name: Promote Verified Current Release
     needs: preflight
     if: needs.preflight.outputs.should_release == 'true'
     runs-on: [self-hosted, macOS, ARM64, container-compose-release]
@@ -380,7 +362,6 @@ jobs:
         env:
           CONTAINER_STACK_RELEASE_BUILD_ROOT: /Volumes/SSD/github/container-compose-release-transactions
           CONTAINER_STACK_MAINTENANCE_REASON: ${{ needs.preflight.outputs.maintenance_reason }}
-          CONTAINER_STACK_MILESTONE_SOAK_OVERRIDE_REASON: ${{ needs.preflight.outputs.soak_override_reason }}
           CONTAINER_STACK_RELEASE_INTENT: ${{ needs.preflight.outputs.intent }}
           CONTAINER_STACK_SECURITY_REASON: ${{ needs.preflight.outputs.security_reason }}
           DEVELOPER_ID_KEYCHAIN: ${{ runner.temp }}/container-compose-controller-${{ github.run_id }}-${{ github.run_attempt }}.keychain-db

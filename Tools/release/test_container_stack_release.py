@@ -1518,7 +1518,7 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
 
     def test_release_plan_describes_the_stable_promotion_lanes(self) -> None:
         plan = self.script[self.script.index("\nplan() {") : self.script.index("\nmain() {")]
-        self.assertIn("documented milestone soak override", plan)
+        self.assertIn("once Current is verified", plan)
         self.assertIn("maintenance with --+", plan)
         self.assertIn("documented operational", plan)
         self.assertIn('python3 "${RELEASE_WORKSPACE_TOOL}" plan', plan)
@@ -4415,10 +4415,13 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn("container-compose/coverage.xml", ci)
         self.assertIn("container-compose/Tools/compose-normalizer/coverage.out", ci)
         self.assertIn("overwrite: true", ci)
-        self.assertEqual(
-            ci.count("github.ref == 'refs/heads/main' || github.ref_type == 'tag'"),
-            8,
-        )
+        scan_scope = "github.ref == 'refs/heads/main' || github.ref_type == 'tag'"
+        self.assertEqual(ci[ci.index("- name: Cache SonarQube packages"):].count(scan_scope), 8)
+        for step in ("Retain enhanced coverage for this run", "Download enhanced coverage"):
+            self.assertIn(f"- name: {step}\n        if: {scan_scope}", ci)
+        self.assertIn("      - enhanced_runtime\n      - stock_runtime", runtime_job)
+        self.assertLess(ci.index("merge-runtime-coverage.py"), ci.index("- name: Retain canonical Sonar inputs"))
+        self.assertLess(ci.index("- name: Retain canonical Sonar inputs"), ci.index("- name: SonarQube scan"))
         self.assertIn(
             'gpg_home="$(mktemp -d /private/tmp/container-compose-sonar-gpg.XXXXXX)"',
             sonar_install,
@@ -6060,13 +6063,12 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn("CONTAINER_STACK_MAINTENANCE_REASON is required", self.script)
         self.assertIn("maintenance releases must use the --+ patch selector", self.script)
         self.assertIn("CONTAINER_STACK_SECURITY_REASON is required", self.script)
-        self.assertIn("CONTAINER_STACK_MILESTONE_SOAK_OVERRIDE_REASON supports only milestone", self.script)
-        self.assertIn("STABLE_CURRENT_SOAK_SECONDS=604800", self.script)
+        self.assertNotIn("STABLE_CURRENT_SOAK_SECONDS", self.script)
         self.assertIn("upstream-divergence-release-check", self.script)
         self.assertIn("land it through its own PR before releasing", promotion)
         self.assertNotIn('push "${remote}" "refs/heads/main"', promotion)
 
-    def test_stable_release_soak_starts_when_the_current_package_is_refreshed(self) -> None:
+    def test_stable_release_checks_the_current_package(self) -> None:
         readiness = self.script[
             self.script.index("ensure_current_build_release_readiness() {") : self.script.index(
                 "# Print and optionally execute a command."
@@ -6079,19 +6081,13 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn("container-current.rb?ref=main", readiness)
         self.assertNotIn("publishedAt", readiness)
 
-    def test_documented_milestone_override_bypasses_only_the_soak_timer(self) -> None:
-        readiness = self.script[
-            self.script.index("ensure_current_build_release_readiness() {") : self.script.index(
-                "# Print and optionally execute a command."
-            )
-        ]
-        self.assertIn('"${RELEASE_INTENT}" == "milestone" && -z "${MILESTONE_SOAK_OVERRIDE_REASON}"', readiness)
-        self.assertIn('milestone Current soak override accepted:', readiness)
-        self.assertLess(readiness.index('current tag targets'), readiness.index('MILESTONE_SOAK_OVERRIDE_REASON'))
-        self.assertLess(readiness.index('current GitHub release authority is incomplete'), readiness.index('MILESTONE_SOAK_OVERRIDE_REASON'))
-        build_doc = (ROOT / "docs/guides/BUILD.md").read_text(encoding="utf-8")
-        self.assertIn("CONTAINER_STACK_MILESTONE_SOAK_OVERRIDE_REASON", build_doc)
-        self.assertIn("Current source and package", build_doc)
+    def test_current_verification_has_no_manual_delay_override(self) -> None:
+        workflow = SCHEDULED_STABLE_RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn("SOAK_OVERRIDE", self.script)
+        self.assertNotIn("soak_override", workflow)
+        self.assertNotIn("should_release=true", workflow)
+        self.assertIn("Current build completion time is in the future", self.script)
+        self.assertIn("current GitHub release authority is incomplete", self.script)
 
     def test_weekly_stable_scheduler_uses_the_same_fresh_current_package_policy(self) -> None:
         workflow = SCHEDULED_STABLE_RELEASE_WORKFLOW.read_text(encoding="utf-8")

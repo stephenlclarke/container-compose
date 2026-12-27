@@ -212,8 +212,8 @@ class RecoverableStackBuildPolicyTests(unittest.TestCase):
                 self.assertIn("$(TOOL_TEST_TEMP_ENV)", recipe)
 
     def test_runtime_validation_uses_pinned_managed_macos_toolchain(self) -> None:
-        runtime_validation = CI_WORKFLOW.split("  validate_runtime:", 1)[1].split(
-            "  prebuilt_binaries:", 1
+        runtime_validation = CI_WORKFLOW.split("  enhanced_runtime:", 1)[1].split(
+            "  validate_runtime:", 1
         )[0]
         self.assertIn("runs-on: xcode-27", runtime_validation)
         self.assertIn(

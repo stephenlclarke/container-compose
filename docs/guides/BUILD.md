@@ -505,16 +505,12 @@ Each generated `current-<full-sha>` tag is an unsigned lightweight identity
 whose name and target must agree and which is never retargeted. Stable semantic
 tags are SSH-signed and GitHub-verified before their release gate starts.
 
-Current is the normal delivery lane. Create a stable release after the current
-build has soaked for seven days for a milestone, as a documented `--+`
-maintenance promotion, or for a documented security incident. A maintenance
-promotion is manual, must record its operational reason, and is limited to a
-patch bump; it is suitable for an explicit baseline promotion or a release
-mechanism fix. The soak starts when the successful exact-head package run named
-by both installed Current formula versions completes, after the
-commit-identified release is public and the matching Homebrew pair has been
-selected. An old upload timestamp from a recovered private draft cannot satisfy
-the soak, and a later no-op workflow cannot reset it. The release helper parses
+Current is the normal delivery lane. Milestones can proceed as soon as the
+Current source and package pass verification. Both Homebrew formulae must
+select the same successful package run for that commit. There is no minimum
+waiting period. Maintenance promotions require an operational reason and a
+patch bump. Security releases require an advisory or incident reference.
+The release helper parses
 the single active URL, SHA-256, and version declarations from each formula;
 matching text in comments, caveats, or duplicate declarations is not authority.
 The Current early-recovery check uses the same parsing rules before it can skip
@@ -550,7 +546,12 @@ their own build and installation checks.
 
 ### Scheduled Stable Releases
 
-**Scheduled Stable Release** runs every Monday at 09:17 UTC. When the Current build has soaked for seven days and `main` contains source newer than the latest semantic tag, it derives the next version from first-parent Conventional Commit history. It ends successfully without allocating the release runner when there is no release-producing commit or the soak is incomplete, so an unready week is not a failed release. Manual dispatch is the general unattended controller: select milestone, maintenance, or security intent; choose `auto`, `--+`, `-+-`, `+--`, or an exact `MAJOR.MINOR.PATCH`; supply the required maintenance/security reason or exceptional milestone soak-override reason. The same exact helper then resumes or completes the release without a terminal prompt. After it dispatches or reuses the candidate-bound Stable Release Gate, it records the exact run ID and exits the self-hosted bootstrap job. A hosted continuation waits for that run, dispatches and waits for the exact package run, and verifies the immutable release and tap. The sole release runner is therefore free to execute each downstream gate instead of being occupied by its own waiter.
+**Scheduled Stable Release** checks for a verified Current build with changes
+since the latest semantic release. It can run immediately after verification.
+The weekly schedule checks every Monday at 09:17 UTC when enabled. Manual
+dispatch accepts a milestone, maintenance or security request and a version
+selector. Use an explicit selector if the commit history cannot be classified.
+Both paths check the release assets and formulae before allocating a runner.
 
 Current and stable **packaging** select a GitHub-hosted Apple Silicon Mac. Before checkout or access to signing credentials, the job checks the runner environment, OS and architecture. The build and packaging jobs use Xcode 27.3 (27C47) and the Go version in the module. Linux preflight checks the release tag, matching dependency locks and published Container archive digest before macOS packaging. The Mac verifies the downloaded bytes, hosted provenance and Developer ID signatures.
 
@@ -602,9 +603,6 @@ CONTAINER_STACK_RELEASE_INTENT=milestone make release VERSION_SELECTOR=--+   # p
 CONTAINER_STACK_RELEASE_INTENT=milestone make release VERSION_SELECTOR=-+-   # minor: X.Y.Z -> X.(Y+1).0
 CONTAINER_STACK_RELEASE_INTENT=milestone make release VERSION_SELECTOR=+--   # major: X.Y.Z -> (X+1).0.0
 CONTAINER_STACK_RELEASE_INTENT=milestone make release VERSION_SELECTOR=0.7.0 # exact next semantic version
-CONTAINER_STACK_RELEASE_INTENT=milestone \\
-  CONTAINER_STACK_MILESTONE_SOAK_OVERRIDE_REASON='explicit maintainer authorization: promote Current as 0.7.0' \\
-  make release VERSION_SELECTOR=0.7.0
 CONTAINER_STACK_RELEASE_INTENT=security CONTAINER_STACK_SECURITY_REASON='CVE-2026-12345' make release VERSION_SELECTOR=--+
 ```
 
@@ -619,12 +617,9 @@ to bypass release evidence.
 
 Before source promotion, the helper requires the nearest content-addressed
 Current release tag to identify the validated `main` head (or the published
-parent of an exact retained release candidate). Milestones also require that Current build's
-seven-day soak. An exceptional milestone promotion may bypass only that timer
-with a non-empty `CONTAINER_STACK_MILESTONE_SOAK_OVERRIDE_REASON` recording the
-explicit maintainer authorization and rationale; it still requires the exact
-Current source and package, every local and hosted release gate, a signed tag,
-and the paired Homebrew verification. It then blocks if a sibling fork is
+parent of an exact retained release candidate). It checks the exact
+Current source and package, the local and hosted release gates, the signed tag
+and the Homebrew pair. It then blocks if a sibling fork is
 behind Apple upstream, requires `kern.hv_support=1`, bootstraps the matched
 stack tools, fetches the required `containerization` integration kernel when it
 is absent, and runs the full local `make release-gate` inside one fresh,

@@ -40,7 +40,6 @@ class UnattendedReleaseRequest:
     selector: str
     maintenance_reason: str
     security_reason: str
-    soak_override_reason: str
 
 
 def _require_printable_line(name: str, value: str) -> None:
@@ -58,7 +57,6 @@ def validate_request(
     intent: str,
     selector: str,
     reason: str,
-    soak_override_reason: str,
     existing_release: bool = False,
 ) -> UnattendedReleaseRequest:
     """Validate policy before allocating the Apple-silicon release runner."""
@@ -70,15 +68,12 @@ def validate_request(
     if selector not in SELECTORS and not SEMANTIC_VERSION.fullmatch(selector):
         raise ValueError(f"unsupported release selector: {selector}")
     _require_printable_line("reason", reason)
-    _require_printable_line("soak override", soak_override_reason)
     reason = reason.strip()
-    soak_override_reason = soak_override_reason.strip()
 
     if event_name == "schedule" and (
         intent != "milestone"
         or selector != "auto"
         or reason
-        or soak_override_reason
     ):
         raise ValueError("scheduled releases must use the automatic milestone policy")
     if intent != "milestone" and selector == "auto":
@@ -92,10 +87,8 @@ def validate_request(
         )
     if intent in {"maintenance", "security"} and not reason:
         raise ValueError(f"{intent} releases require a reason")
-    if intent != "milestone" and soak_override_reason:
-        raise ValueError("only milestone releases may carry a soak override")
     if intent == "milestone" and reason:
-        raise ValueError("milestone releases use the soak override field, not reason")
+        raise ValueError("milestone releases do not accept an operational reason")
 
     return UnattendedReleaseRequest(
         event_name=event_name,
@@ -103,7 +96,6 @@ def validate_request(
         selector=selector,
         maintenance_reason=reason if intent == "maintenance" else "",
         security_reason=reason if intent == "security" else "",
-        soak_override_reason=soak_override_reason,
     )
 
 
@@ -115,7 +107,6 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--intent", required=True)
     parser.add_argument("--selector", required=True)
     parser.add_argument("--reason", default="")
-    parser.add_argument("--soak-override-reason", default="")
     parser.add_argument("--existing-release", action="store_true")
     return parser.parse_args()
 
@@ -130,7 +121,6 @@ def main() -> None:
             intent=arguments.intent,
             selector=arguments.selector,
             reason=arguments.reason,
-            soak_override_reason=arguments.soak_override_reason,
             existing_release=arguments.existing_release,
         )
     except ValueError as error:
