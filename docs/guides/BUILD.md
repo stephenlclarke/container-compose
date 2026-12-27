@@ -980,3 +980,33 @@ with:
 ```sh
 make clean
 ```
+
+## Rehearse a branch handoff
+
+Use a clean checkout for each selected source. Run the local checks before
+freezing. The set records the selected commits, SDK baseline and product
+keys. Checkout paths stay on the Mac. A local binary override is valid for
+development only.
+
+```sh
+stack=Tools/stack/stack
+set_id=$("$stack" freeze --offline)
+"$stack" sync main "$set_id"
+"$stack" promote preview "$set_id"
+"$stack" promote stable "$set_id"
+```
+
+Each command checks remote refs and prints a plan by default. Use
+`--apply` on a single step to advance its refs. The destination branches
+must already exist. Sync checks for local edits and pushes producers before
+Compose. Preview requires a successful main push of `scan.yml` for each
+changed commit. Stable also requires the matching `preview.yml` push.
+A missing workflow or a failed check stops the handoff. These operations
+do not create branches, modify protection or publish a release themselves.
+Use the existing publication process until both channel workflows and
+branch protections are in place.
+
+If a push fails, retry with the same set ID. The command reads the remote
+refs again. It skips confirmed commits and refuses divergent history. Each
+attempt is recorded under
+`~/Library/Caches/container-compose/stack/sets/<id>/<branch>/`.

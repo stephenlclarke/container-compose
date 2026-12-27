@@ -165,7 +165,7 @@ def build(lock, products, profile, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("fetch", "use", "reset", "plan", "build", "test", "freeze"))
+    parser.add_argument("action", choices=("fetch", "use", "reset", "plan", "build", "test", "freeze", "sync", "promote"))
     parser.add_argument("names", nargs="*")
     parser.add_argument("--source", action="append", default=[], metavar="NAME=PATH")
     parser.add_argument("--artifact", action="append", default=[], metavar="NAME=JSON")
@@ -174,7 +174,27 @@ def main():
     parser.add_argument("--include-sources", action="store_true")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--configuration", choices=("debug", "release"), default="debug")
+    parser.add_argument("--apply", action="store_true", help="Execute a verified fast-forward plan")
     args = parser.parse_args()
+    if args.apply and args.action not in ("sync", "promote"):
+        parser.error("--apply is valid for sync or promote")
+    if args.action in ("sync", "promote"):
+        import forward
+        import re
+        allowed = ("main",) if args.action == "sync" else ("preview", "stable")
+        if (len(args.names) != 2 or args.names[0] not in allowed
+                or not re.fullmatch("[0-9a-f]{64}", args.names[1])):
+            parser.error(f"Expected one of {allowed} and a frozen set ID")
+        if args.source or args.artifact or args.locked or args.linux or args.offline or args.include_sources:
+            parser.error("Branch operations use a frozen set and require a connection")
+        target, identity = args.names
+        folder = HOME / "sets"
+        plan = read(folder / f"{identity}.json")
+        if consume.fingerprint(plan) != identity:
+            raise ValueError("Frozen set was modified")
+        paths = {name: Path(path) for name, path in read(folder / identity / "checkouts.json").items()}
+        forward.execute(plan, paths, target, folder / identity, args.apply, write)
+        return
     if args.locked and (args.source or args.artifact or args.action in ("reset", "use")):
         parser.error("--locked cannot select or modify local products")
     if args.action == "reset" and (args.source or args.artifact):
@@ -225,10 +245,12 @@ def main():
         if any(not ready(name, product) for name, product in products.items()):
             raise ValueError("Build or restore missing products before freezing")
         commits = {}
+        paths = {}
         for name, path in {"compose": ROOT, **{k: Path(v["source"]) for k, v in profile.items()
                                               if "source" in v}}.items():
             if consume.read("git", "-C", path, "status", "--porcelain"):
                 raise ValueError(f"Dirty release input {name}")
+            paths[name] = str(path)
             commits[name] = consume.read("git", "-C", path, "rev-parse", "HEAD")
         if any("artifact" in v for v in profile.values()):
             raise ValueError("Cannot promote private binary overrides")
@@ -236,6 +258,7 @@ def main():
                 "baseline": consume.sha(consume.LOCK)}
         identity = consume.fingerprint(plan)
         write(HOME / "sets" / f"{identity}.json", plan)
+        write(HOME / "sets" / identity / "checkouts.json", paths)
         print(identity)
         return
     for name, item in products.items():
