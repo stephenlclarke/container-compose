@@ -4415,10 +4415,13 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn("container-compose/coverage.xml", ci)
         self.assertIn("container-compose/Tools/compose-normalizer/coverage.out", ci)
         self.assertIn("overwrite: true", ci)
-        self.assertEqual(
-            ci.count("github.ref == 'refs/heads/main' || github.ref_type == 'tag'"),
-            8,
-        )
+        scan_scope = "github.ref == 'refs/heads/main' || github.ref_type == 'tag'"
+        self.assertEqual(ci[ci.index("- name: Cache SonarQube packages"):].count(scan_scope), 8)
+        for step in ("Retain enhanced coverage for this run", "Download enhanced coverage"):
+            self.assertIn(f"- name: {step}\n        if: {scan_scope}", ci)
+        self.assertIn("      - enhanced_runtime\n      - stock_runtime", runtime_job)
+        self.assertLess(ci.index("merge-runtime-coverage.py"), ci.index("- name: Retain canonical Sonar inputs"))
+        self.assertLess(ci.index("- name: Retain canonical Sonar inputs"), ci.index("- name: SonarQube scan"))
         self.assertIn(
             'gpg_home="$(mktemp -d /private/tmp/container-compose-sonar-gpg.XXXXXX)"',
             sonar_install,
