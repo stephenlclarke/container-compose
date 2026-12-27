@@ -623,7 +623,7 @@ jobs:
           [[ "$(git -C release-tools rev-parse HEAD)" == \
             "${RELEASE_CONTROL_SHA}" ]]
 
-      - name: Require Current stack pins to match fork mains
+      - name: Require Current host and builder pins to match fork mains
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -631,7 +631,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for component in container-builder-shim containerization container; do
+          # Container's release lock fixes the guest and Engine API. The next
+          # two checks require that lock and the exact attested guest tag.
+          for component in container-builder-shim container; do
             repository="$(jq -er --arg component "${component}" \
               '.components[$component].repository' Tools/release/stack-refs.json)"
             pinned_ref="$(jq -er --arg component "${component}" \
@@ -1775,13 +1777,17 @@ jobs:
               pinned_ref="$(jq -er --arg component "${component}" \
                 '.components[$component].ref' \
                 container-compose/Tools/release/stack-refs.json)"
+              authority=refs/heads/main
+              if [[ "$component" == containerization ]]; then
+                authority="refs/tags/guest-runtime-$pinned_ref"
+              fi
               main_ref="$(
-                git ls-remote --heads "https://github.com/${repository}.git" refs/heads/main \
+                git ls-remote --refs "https://github.com/${repository}.git" "$authority" \
                   | awk '{ print $1 }' \
                   | tail -n 1
               )"
               if [[ "${pinned_ref}" != "${main_ref}" ]]; then
-                printf 'Skipping stale Current stack: %s uses %s, but fork main is now %s.\n' \
+                printf 'Skipping stale Current stack: %s uses %s, but its release reference is now %s.\n' \
                   "${component}" "${pinned_ref:-missing}" "${main_ref:-missing}"
                 publish=false
                 break
@@ -2210,9 +2216,13 @@ jobs:
               expected="$(jq -er --arg component "${component}" \
                 '.components[$component].ref' \
                 container-compose/Tools/release/stack-refs.json)"
+              authority=refs/heads/main
+              if [[ "$component" == containerization ]]; then
+                authority="refs/tags/guest-runtime-$expected"
+              fi
               current="$(
-                git ls-remote --heads "https://github.com/${repository}.git" \
-                  refs/heads/main | awk '{ print $1 }' | tail -n 1
+                git ls-remote --refs "https://github.com/${repository}.git" \
+                  "$authority" | awk '{ print $1 }' | tail -n 1
               )"
               if [[ "${current}" != "${expected}" ]]; then
                 printf 'Current release dependency changed during publication: %s expected %s, got %s\n' \

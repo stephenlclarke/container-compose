@@ -2486,7 +2486,7 @@ github_cli() {{
         self.assertIn("name: Fail-Fast Release Configuration", workflow)
         self.assertIn("name: Checkout immutable release control tools", fail_fast)
         self.assertIn("ref: ${{ github.sha }}", fail_fast)
-        self.assertIn("name: Require Current stack pins to match fork mains", fail_fast)
+        self.assertIn("name: Require Current host and builder pins to match fork mains", fail_fast)
         self.assertIn("name: Require exact Current VM-init authority", fail_fast)
         self.assertIn("name: Require the pinned Container runtime release", fail_fast)
         self.assertIn("--check-metadata Package.resolved", fail_fast)
@@ -2511,7 +2511,7 @@ github_cli() {{
         )
         self.assertNotIn("--user", fail_fast)
         self.assertIn(
-            "for component in container-builder-shim containerization container",
+            "for component in container-builder-shim container",
             fail_fast,
         )
         self.assertIn('gh api "repos/${repository}/commits/main"', fail_fast)
@@ -2520,7 +2520,7 @@ github_cli() {{
             fail_fast,
         )
         self.assertLess(
-            fail_fast.index("name: Require Current stack pins to match fork mains"),
+            fail_fast.index("name: Require Current host and builder pins to match fork mains"),
             fail_fast.index("name: Require a writable Homebrew promotion token"),
         )
         self.assertIn(
@@ -2543,6 +2543,8 @@ github_cli() {{
             "for component in container-builder-shim containerization container",
             freshness,
         )
+        self.assertIn('authority="refs/tags/guest-runtime-$pinned_ref"', freshness)
+        self.assertIn('ls-remote --refs "https://github.com/${repository}.git" "$authority"', freshness)
         self.assertIn("Skipping stale Current stack", freshness)
         self.assertIn("publish=false", freshness)
         local_gate = self.script[
@@ -4091,6 +4093,8 @@ formula_digest="sha256:${DIGEST}"
         ]
         repair = workflow[workflow.index("  repair-stable-tap:") :]
 
+        self.assertIn('authority="refs/tags/guest-runtime-$expected"', publication)
+        self.assertIn('verify_checkout containerization "${CONTAINERIZATION_REF}"', publication)
         self.assertIn("Verify exact published output closure", publication)
         self.assertIn("package-publication-authority.py", publication)
         self.assertIn(
