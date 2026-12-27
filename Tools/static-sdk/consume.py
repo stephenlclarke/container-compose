@@ -50,18 +50,20 @@ def read(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
 
 
-def compiler_digest(compiler, architecture):
-    # Xcode can install a universal or a single-architecture Swift frontend.
-    # Pin exactly the executable slice used to build the libraries.
-    architectures = read("xcrun", "lipo", "-archs", compiler).split()
-    if architecture not in architectures:
-        raise ValueError(f"compiler lacks {architecture} slice")
-    if len(architectures) == 1:
-        return sha(compiler)
-    with tempfile.TemporaryDirectory() as directory:
-        selected = Path(directory) / "swiftc"
-        subprocess.run(["xcrun", "lipo", compiler, "-thin", architecture, "-output", selected], check=True)
-        return sha(selected)
+def compiler_identity(compiler, architecture):
+    # Distribution signatures can differ for the same linked frontend.
+    # Require Apple's signature before trusting the selected Mach-O build UUID.
+    read("/usr/bin/codesign", "--verify", "--strict", "--arch", architecture,
+         '-R=anchor apple and identifier "com.apple.swift-frontend"', compiler)
+    output = read("xcrun", "dwarfdump", "--arch", architecture, "--uuid", compiler)
+    match = re.fullmatch(r"UUID: ([a-fA-F0-9-]{36}) " + re.escape(f"({architecture})") + r" .+", output)
+    if not match:
+        raise ValueError(f"expected one Swift compiler UUID for {architecture}")
+    # The Target line includes the build machine's OS patch version.
+    version = read(compiler, "--version").splitlines()[0]
+    if "Apple Swift version" not in version:
+        raise ValueError("unexpected Apple Swift compiler version")
+    return {"uuid": match[1].lower(), "version": version}
 
 
 def toolchain():
@@ -70,7 +72,7 @@ def toolchain():
     architecture = read("uname", "-m")
     return {
         "xcode": read("xcodebuild", "-version"),
-        "swiftc": compiler_digest(compiler, architecture),
+        "swiftc": compiler_identity(compiler, architecture),
         "sdk": sha(sdk / "SDKSettings.json"),
         "architecture": architecture,
     }

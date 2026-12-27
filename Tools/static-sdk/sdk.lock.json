@@ -2,7 +2,10 @@
   "schema": 1,
   "toolchain": {
     "xcode": "Xcode 27.3\nBuild version 27C47",
-    "swiftc": "0cecabe736faa93e71043e52204cdf1fe59e7f714c2a469ff1da373a251efc21",
+    "swiftc": {
+      "uuid": "16cff2cb-3a84-305b-b396-8be6c8083a14",
+      "version": "swift-driver version: 1.168.6 Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)"
+    },
     "sdk": "b57cfc491bdb4fd38c1c044fa558b2578fb560d630219a82f76b9b181f45789c",
     "architecture": "arm64"
   },
@@ -35,9 +38,9 @@
     }
   },
   "inputs": {
-    "container": "91b75aeaf2ca43b8cb5e3d663eab91f4e8623d79de48bd15a17cf45b6fc31a30",
-    "containerization": "ea901030cca531558c68b791614f6c43a306b16c9290c8f3619760f717fc281c",
-    "container-engine-api": "3b63820467c28920949fc53f8b9536ae0b3ed7cd1805f5922ff2f33e1f430253",
-    "swift-dependencies": "305c303d6a876c65ccf58e26c4acf229dd212495928220b4ee0495f6a545a915"
+    "container": "cbbd4703cfdbe7fdddc2511a1b3c3b009acd445e6c89ccfee3074b2495fa0543",
+    "containerization": "5403e5ffbf672bc174736bde9e1b5a1ccb420186565840f415728162a566be92",
+    "container-engine-api": "f956a6d60ebeef9c8e438f8c0ad2cf4d7d904c3afcf3928801019a117d76ca62",
+    "swift-dependencies": "43703ab8bb1663aa4ef39f6b7632919fdab1e788b4819d4c8770a453b15a6227"
   }
 }

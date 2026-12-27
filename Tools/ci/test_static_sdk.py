@@ -53,22 +53,22 @@ class StaticSDKTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stale archive"):
             consume.validate(self.lock, ROOT, tools)
 
-    def test_compiler_identity_uses_only_the_selected_architecture(self):
-        compiler = self.root / "swiftc"
-        compiler.write_bytes(b"arm64")
-        with patch.object(consume, "read", return_value="arm64"):
-            expected = consume.compiler_digest(compiler, "arm64")
-            with self.assertRaisesRegex(ValueError, "lacks"):
-                consume.compiler_digest(compiler, "x86_64")
-        compiler.write_bytes(b"arm64 x86_64")
-
-        def extract(command, check):
-            self.assertTrue(check)
-            self.assertEqual(command[:6], ["xcrun", "lipo", compiler, "-thin", "arm64", "-output"])
-            command[-1].write_bytes(b"arm64")
-
-        with patch.object(consume, "read", return_value="x86_64 arm64"), patch.object(subprocess, "run", side_effect=extract):
-            self.assertEqual(consume.compiler_digest(compiler, "arm64"), expected)
+    def test_compiler_identity_requires_apple_signature_and_selected_build(self):
+        uuid = "16cff2cb-3a84-305b-b396-8be6c8083a14"
+        version = "Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6)"
+        for path, host in [("/Xcode.app/swiftc", "27.3"), ("/Xcode_27.3.app/swiftc", "27.0")]:
+            with patch.object(consume, "read", side_effect=[
+                "", f"UUID: {uuid.upper()} (arm64) {path}", f"{version}\nTarget: arm64-apple-macosx{host}"
+            ]) as command:
+                self.assertEqual(consume.compiler_identity(path, "arm64"), {"uuid": uuid, "version": version})
+                self.assertIn("--verify", command.call_args_list[0].args)
+                self.assertIn('-R=anchor apple and identifier "com.apple.swift-frontend"', command.call_args_list[0].args)
+        with patch.object(consume, "read", side_effect=subprocess.CalledProcessError(1, "codesign")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                consume.compiler_identity("swiftc", "arm64")
+        with patch.object(consume, "read", side_effect=["", f"UUID: {uuid} (x86_64) swiftc"]):
+            with self.assertRaisesRegex(ValueError, "UUID"):
+                consume.compiler_identity("swiftc", "arm64")
 
     def test_unchanged_producer_does_not_build(self):
         arguments = ["produce.py", "--scratch", str(self.root / "unused"), "--output", str(self.root)]
