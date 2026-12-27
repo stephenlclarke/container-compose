@@ -19,7 +19,6 @@ package remote
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -45,10 +44,11 @@ func TestCacheDirUsesPlatformHomeCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cacheDir returned error: %v", err)
 	}
-	want := filepath.Join(home, ".cache", cacheDirectoryName)
-	if runtime.GOOS == "darwin" {
-		want = filepath.Join(home, "Library", "Caches", cacheDirectoryName)
+	base, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
 	}
+	want := filepath.Join(base, cacheDirectoryName)
 	if cache != want {
 		t.Fatalf("cacheDir = %q, want %q", cache, want)
 	}
