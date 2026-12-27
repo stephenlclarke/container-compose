@@ -53,7 +53,7 @@ class ReuseTests(unittest.TestCase):
                                   conclusion="success", runner_name="GitHub Actions 1",
                                   labels=["xcode-27" if key in rc.FILES else "ubuntu-24.04"],
                                   steps=[dict(name=step, conclusion="success") for step in steps])
-        self.artifacts = [dict(name=f"tested-{TREE}-{TESTED}", expired=False)]
+        self.artifacts = [dict(name=f"tested-{TREE}-{TESTED}", expired=False, workflow_run=dict(id=42))]
         self.data = {}
         self.commit = dict(tree=dict(sha=TREE), parents=[dict(sha=BASE), dict(sha=HEAD)])
         for i, key in enumerate(rc.FILES):
@@ -98,11 +98,44 @@ class ReuseTests(unittest.TestCase):
         original = self.run_info
         for change in (dict(actor=dict(login="fork")), dict(triggering_actor=dict(login="fork")),
                        dict(head_repository=dict(full_name="other/repo")), dict(status="in_progress"),
-                       dict(head_commit=dict(id=HEAD, tree_id=BASE)), dict(head_sha=BASE),
-                       dict(event="push"), dict(path="other"), dict(conclusion="failure")):
+                       dict(head_commit=dict(id=BASE, tree_id=TREE)), dict(head_sha=BASE),
+                       dict(event="push"), dict(path="other"), dict(conclusion="cancelled")):
             with self.subTest(change=change):
                 self.run_info = dict(original, **change)
                 self.assertEqual(self.select(), {})
+
+    def test_independent_success_after_failure(self):
+        self.run_info["conclusion"] = "failure"
+        self.jobs["enhanced"]["conclusion"] = "failure"
+        self.assertEqual(set(self.select()), {"stock", "ci", "release", "source"})
+        self.jobs["receipt"]["conclusion"] = "skipped"
+        self.assertEqual(self.select(), {})
+
+    def test_merge_tree_is_authoritative_even_when_branch_is_behind(self):
+        self.run_info["head_commit"]["tree_id"] = HEAD
+        self.assertIn("stock", self.select())
+        self.artifacts[0]["workflow_run"]["id"] = 19
+        self.assertEqual(self.select(), {})
+
+    def test_controller_only_reuse_is_limited_to_runtime_profiles(self):
+        self.run_info.update(event="push", head_branch="main", head_sha=BASE,
+                             head_commit=dict(id=BASE, tree_id=TREE))
+        for job in self.jobs.values():
+            job["head_sha"] = BASE
+        for artifact in self.artifacts:
+            artifact["name"] = artifact["name"].replace(TESTED, BASE)
+        with patch.object(rc, "api", self.api), patch.object(rc.subprocess, "check_output",
+                side_effect=[b"Tools/release/test_run.py\0docs/guides/BUILD.md\0", TREE]):
+            selected = rc.select("ci", TESTED, HEAD, [BASE, HEAD], self.folder, False,
+                                 base=BASE, is_pr=True)
+        self.assertEqual(set(selected), {"stock", "enhanced"})
+
+    def test_unrecognised_runtime_inputs_invalidate_both_profiles(self):
+        for path in ("Sources/a.swift", "Package.stock.resolved", "Tools/release/stack-refs.json",
+                     ".github/workflows/ci.yml", "Makefile", "new-driver", "Tests/t.swift"):
+            with self.subTest(path=path), patch.object(rc.subprocess, "check_output",
+                    return_value=b"Tools/ci/test_ok.py\0" + path.encode() + b"\0"):
+                self.assertFalse(rc.unchanged_runtime(BASE, TESTED))
 
     def test_wrong_merge_base_or_tree_or_missing_receipt(self):
         self.commit["tree"]["sha"] = HEAD
@@ -119,6 +152,12 @@ class ReuseTests(unittest.TestCase):
                        dict(head_sha=BASE), dict(steps=[]), dict(labels=["self-hosted"]),
                        dict(runner_name="local")):
             self.assertFalse(rc.passed([dict(self.jobs["stock"], **change)], self.run_info, "stock"))
+
+    def test_no_second_syntax_pass_in_the_parallel_suites(self):
+        makefile = (Path(__file__).resolve().parents[2] / "Makefile").read_text()
+        for folder in ("ci", "release", "build", "coverage", "static-sdk"):
+            self.assertEqual(sum(f"Tools/{folder}/*.py" in line for line in makefile.splitlines()
+                                 if "-m py_compile " in line), 1)
 
     def test_only_invalid_profile_reruns(self):
         self.artifacts[1]["expired"] = True

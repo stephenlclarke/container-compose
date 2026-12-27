@@ -478,12 +478,15 @@ Run `make upstream-divergence-report` before upstream handoff, runtime-stack pro
 The PR runs both runtime profiles with coverage when runtime validation is
 selected. A merge to main can use the successful source, tool, style and
 runtime checks for the exact Git tree tested on the same two parents.
-A tag can use evidence for the same main commit. Only successful runs in
-this repository started and rerun by the owner qualify. The workflow
+A tag can use evidence for the same main commit. Only successful jobs from completed
+owner runs in this repository qualify. A failed sibling job does not
+invalidate successful jobs. A failed or missing checkout receipt does. The workflow
 summary links each reused check to its original run.
 
 A change to the workflow, source, lock files or pinned toolchain changes
-the tree. A missing or expired report, different runner class, failed step
+the tree. For edits limited to listed controller tests, release automation
+and guide text, CI can reuse the direct main base's runtime reports.
+It reruns the source and tool checks. A missing or expired report, different runner class, failed step
 or digest mismatch requires fresh work. CI reads only the expected coverage
 files from verified archives. It never executes downloaded PR binaries.
 Coverage reports last seven days. Manual CI dispatch requests fresh checks.

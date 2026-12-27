@@ -35,6 +35,7 @@ SUITES = ("ci", "release")
 FILES = {"stock": {"stock.xml"}, "enhanced": {"coverage.xml", "Tools/compose-normalizer/coverage.out"}}
 MAC = ("Require a GitHub hosted runner", "Check Xcode 27.3")
 STEPS = {
+    "receipt": ("Detect Relevant Changes", "Record the precise checkout used for validation"),
     "stock": ("Stock Apple Runtime", *MAC, "Build and test the stock runtime", "Retain stock adapter coverage"),
     "enhanced": ("Enhanced Runtime", *MAC, "Link Compose against the published fork libraries",
                  "Run coverage gate", "Run built CLI smoke", "Retain enhanced coverage for this run"),
@@ -54,11 +55,11 @@ def api(path, *, raw=False):
 def trusted(run, head, tree, event, workflow):
     return (
         run["event"] == event and run["path"] == f".github/workflows/{workflow}.yml"
-        and run["status"] == "completed" and run["conclusion"] == "success"
+        and run["status"] == "completed" and run["conclusion"] in {"success", "failure"}
         and run["actor"]["login"] == run["triggering_actor"]["login"] == OWNER
         and run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO
         and run["head_sha"] == run["head_commit"]["id"] == head
-        and run["head_commit"]["tree_id"] == tree
+        and (event == "pull_request" or run["head_commit"]["tree_id"] == tree)
         and (event == "pull_request" or run["head_branch"] == "main")
     )
 
@@ -100,9 +101,12 @@ def reports(artifact, key, directory):
     return True
 
 
-def inspect_run(run, tree, parents, directory, wanted):
+def inspect_run(run, tree, parents, directory, wanted, *, jobs=None):
     prefix = f"actions/runs/{int(run['id'])}"
-    jobs = api(prefix + "/jobs?filter=latest&per_page=100")["jobs"]
+    if jobs is None:
+        jobs = api(prefix + "/jobs?filter=latest&per_page=100")["jobs"]
+    if not passed(jobs, run, "receipt"):
+        return set()
     eligible = {key for key in wanted if passed(jobs, run, key)}
     if not eligible:
         return set()
@@ -111,7 +115,7 @@ def inspect_run(run, tree, parents, directory, wanted):
     # A job-independent receipt binds those jobs to its actual checkout.
     receipt = [a for a in artifacts if not a["expired"] and re.fullmatch(
         rf"tested-{tree}-[0-9a-f]{{40}}", a["name"])]
-    if len(receipt) != 1:
+    if len(receipt) != 1 or receipt[0]["workflow_run"]["id"] != run["id"]:
         return set()
     tested = receipt[0]["name"].split("-")[-1]
     if run["event"] == "pull_request":
@@ -132,28 +136,60 @@ def inspect_run(run, tree, parents, directory, wanted):
     return accepted
 
 
-def select(workflow, sha, tree, parents, directory, tag):
-    wanted = {"style"} if workflow == "quality" else set(STEPS) - {"style"}
+def unchanged_runtime(base, sha):
+    """Allow only controller edits that neither runtime reads. Unknown paths invalidate both."""
+    changed = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--name-only", "-z", base, sha, "--"], timeout=20
+    ).split(b"\0")
+    return all(not path or path.startswith((b"Tools/release/test_", b"Tools/ci/test_",
+                                           b"Tools/coverage/test_", b"docs/guides/"))
+               or path in {b"Tools/release/stable-release-preflight.py",
+                           b"Tools/release/unattended-release-request.py",
+                           b"Tools/release/verify-current-release-readiness.py",
+                           b".github/workflows/scheduled-stable-release.yml"}
+               for path in changed)
+
+
+def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=False):
+    wanted = {"style"} if workflow == "quality" else set(STEPS) - {"style", "receipt"}
     candidates = []
     if tag:
         candidates.append(("push", sha))
-    if len(parents) == 2:
+    if not is_pr and len(parents) == 2 and (tag or base is None or parents[0] == base):
         candidates.append(("pull_request", parents[1]))
     selected = {}
     for event, head in candidates:
         if not wanted:
             break
         path = f"actions/workflows/{workflow}.yml/runs?event={event}&head_sha={head}&per_page=5"
-        runs = api(path)["workflow_runs"]
+        runs = [run for run in api(path)["workflow_runs"]
+                if event != "push" or run["head_branch"] == "main"]
         # Do not look past a newer failure, cancellation or pending rerun.
         if not runs:
             continue
         if not trusted(runs[0], head, tree, event, workflow):
-            break
+            return selected
         run = runs[0]
-        for key in inspect_run(run, tree, parents, directory, wanted):
+        # Never substitute older evidence for a job with a known failure.
+        jobs = None
+        if run["conclusion"] == "failure":
+            jobs = api(f"actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100")["jobs"]
+            wanted.difference_update({key for key in wanted if any(
+                job["name"] == STEPS[key][0] and job["conclusion"] not in {"success", "skipped"}
+                for job in jobs)})
+        for key in inspect_run(run, tree, parents, directory, wanted, jobs=jobs):
             selected[key] = run["id"]
             wanted.remove(key)
+    # A controller-only PR can use the previous protected main reports.
+    # This is deliberately limited to the direct base, never a branch name.
+    profiles = wanted & FILES.keys()
+    if profiles and base and parents and parents[0] == base and re.fullmatch("[0-9a-f]{40}", base) and not tag and unchanged_runtime(base, sha):
+        base_tree = subprocess.check_output(["git", "rev-parse", f"{base}^{{tree}}"], text=True).strip()
+        path = f"actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={base}&per_page=1"
+        runs = api(path)["workflow_runs"]
+        if runs and trusted(runs[0], base, base_tree, "push", "ci"):
+            for key in inspect_run(runs[0], base_tree, [], directory, profiles):
+                selected[key] = runs[0]["id"]
     return selected
 
 
@@ -168,16 +204,19 @@ def main():
         raise ValueError("Wrong checkout")
     tag = os.environ["GITHUB_REF_TYPE"] == "tag"
     selected = {}
-    if (os.environ["GITHUB_REPOSITORY"] == REPO and os.environ["GITHUB_EVENT_NAME"] == "push"
-            and (tag or os.environ["GITHUB_REF"] == "refs/heads/main")):
+    event = os.environ["GITHUB_EVENT_NAME"]
+    is_pr = event == "pull_request" and os.getenv("GITHUB_BASE_REF") == "main"
+    push = event == "push" and (tag or os.environ["GITHUB_REF"] == "refs/heads/main")
+    if os.environ["GITHUB_REPOSITORY"] == REPO and (push or is_pr):
         try:
-            selected = select(workflow, sha, tree, parents, Path(os.environ["RUNNER_TEMP"]) / "verified", tag)
+            selected = select(workflow, sha, tree, parents, Path(os.environ["RUNNER_TEMP"]) / "verified", tag,
+                              base=os.getenv("BASE_SHA"), is_pr=is_pr)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
             print(f"::warning::Could not verify prior results ({type(error).__name__}). Running checks.")
     matrix = [{"suite": key, "target": f"{key}-tools-test"} for key in SUITES if key not in selected]
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print(f"tree={tree}", file=output)
-        for key in STEPS:
+        for key in sorted(STEPS.keys() - {"receipt"}):
             print(f"{key}={str(key in selected).lower()}", file=output)
         print(f"matrix={json.dumps({'include': matrix})}", file=output)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:

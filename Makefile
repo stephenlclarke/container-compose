@@ -2678,21 +2678,30 @@ endif
 	tar -tzf "$(PLUGIN_ARCHIVE)" | grep -Fx 'compose/resources/volume-initializer/compose-volume-initializer-linux-amd64' >/dev/null
 	$(PYTHON) Tools/release/write-sha256-sidecar.py "$(PLUGIN_ARCHIVE)"
 
-coverage-tools-syntax:
-	$(PYTHON) -m py_compile Tools/build/*.py Tools/coverage/*.py Tools/release/*.py Tools/ci/*.py Tools/static-sdk/*.py
+coverage-tools-syntax: coverage-source-syntax coverage-release-syntax coverage-ci-syntax
+
+.PHONY: coverage-source-syntax coverage-release-syntax coverage-ci-syntax
+coverage-source-syntax:
+	$(PYTHON) -m py_compile Tools/build/*.py Tools/coverage/*.py Tools/static-sdk/*.py
+
+coverage-release-syntax:
+	$(PYTHON) -m py_compile Tools/release/*.py
+
+coverage-ci-syntax:
+	$(PYTHON) -m py_compile Tools/ci/*.py
 
 actions-lint:
 	$(PYTHON) Tools/ci/validate-actions-workflows.py \
 		.github/workflows/*.yml
 
-coverage-python-tools-test: coverage-tools-syntax
+coverage-python-tools-test: coverage-source-syntax
 	$(TOOL_TEST_TEMP_ENV) $(PYTHON) -m unittest discover Tools/coverage
 
-release-tools-test: coverage-tools-syntax
+release-tools-test: coverage-release-syntax
 	$(TOOL_TEST_TEMP_ENV) $(PYTHON) -m unittest discover Tools/release
 	$(TOOL_TEST_TEMP_ENV) Tools/release/test_publish_github_release.sh
 
-ci-tools-test: coverage-tools-syntax
+ci-tools-test: coverage-ci-syntax
 	$(TOOL_TEST_TEMP_ENV) $(PYTHON) -m unittest discover Tools/ci
 	$(MAKE) --no-print-directory stack-self-test
 

@@ -130,6 +130,7 @@ jobs:
         id: previous
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 Tools/ci/reuse_checks.py ci
 
       - name: Record the precise checkout used for validation
