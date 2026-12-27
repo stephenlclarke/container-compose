@@ -491,6 +491,9 @@ or digest mismatch requires fresh work. CI reads only the expected coverage
 files from verified archives. It never executes downloaded PR binaries.
 Coverage reports last seven days. Manual CI dispatch requests fresh checks.
 Use **Re-run failed jobs** for a failed stage of an existing run.
+If a later enhanced test fails, the retry checks the previous attempt of
+that run for a successful static link and CLI version check on the same
+checkout with the pinned Xcode. It needs no extra Mac or cached executable.
 
 Documentation-only pushes validate documentation without starting either
 runtime or publishing a Current package. Main and tag scans keep their own

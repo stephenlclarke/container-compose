@@ -33,11 +33,13 @@ REPO = "stephenlclarke/container-compose"
 OWNER = REPO.split("/")[0]
 SUITES = ("ci", "release")
 FILES = {"stock": {"stock.xml"}, "enhanced": {"coverage.xml", "Tools/compose-normalizer/coverage.out"}}
+LINK = "Link Compose against the published fork libraries"
+RESTORED = "Confirm verified static link"
 MAC = ("Require a GitHub hosted runner", "Check Xcode 27.3")
 STEPS = {
     "receipt": ("Detect Relevant Changes", "Record the precise checkout used for validation"),
     "stock": ("Stock Apple Runtime", *MAC, "Build and test the stock runtime", "Retain stock adapter coverage"),
-    "enhanced": ("Enhanced Runtime", *MAC, "Link Compose against the published fork libraries",
+    "enhanced": ("Enhanced Runtime", *MAC,
                  "Run coverage gate", "Run built CLI smoke", "Retain enhanced coverage for this run"),
     "source": ("Source Checks", "Run source checks"),
     "ci": ("Tool Tests (ci)", "Run tool tests"),
@@ -71,12 +73,49 @@ def passed(jobs, run, key):
         return False
     job = matches[0]
     label = "xcode-27" if key in FILES else "macos-26" if key == "style" else "ubuntu-24.04"
+    successful = {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
     return (
         job["run_id"] == run["id"] and job["head_sha"] == run["head_sha"]
         and job["status"] == "completed" and job["conclusion"] == "success"
         and job["labels"] == [label] and (job.get("runner_name") or "").startswith("GitHub Actions ")
-        and set(required) <= {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
+        and set(required) <= successful
+        and (key != "enhanced" or LINK in successful or RESTORED in successful)
     )
+
+
+def previous_link(run_id, attempt, head):
+    """Retries use the same immutable workflow and checkout. Only a completed link counts."""
+    if attempt <= 1 or not re.fullmatch("[0-9a-f]{40}", head):
+        return False
+    for number in range(attempt - 1, 0, -1):
+        prefix = f"actions/runs/{run_id}/attempts/{number}"
+        jobs = api(prefix + "/jobs?per_page=100")["jobs"]
+        matches = [job for job in jobs if job["name"] == STEPS["enhanced"][0]]
+        if len(matches) != 1:
+            return False
+        job = matches[0]
+        if (job["run_id"] != run_id or job["run_attempt"] != number or job["head_sha"] != head
+                or job["status"] != "completed" or job["labels"] != ["xcode-27"]):
+            return False
+        steps = {step["name"]: step["conclusion"] for step in job["steps"]}
+        if steps.get(LINK) in (None, "skipped"):
+            continue
+        return (steps[LINK] == "success" and (job.get("runner_name") or "").startswith("GitHub Actions ")
+                and all(steps.get(name) == "success" for name in (*MAC, "Checkout container-compose")))
+    return False
+
+
+def link_checkpoint():
+    verified = False
+    try:
+        if os.environ["GITHUB_REPOSITORY"] == REPO and os.environ["GITHUB_SHA"] == subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], text=True).strip():
+            verified = previous_link(int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                                     os.environ["RUN_HEAD"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        print("::warning::Could not verify the previous link. Linking again.")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print(f"verified={str(verified).lower()}", file=output)
 
 
 def reports(artifact, key, directory):
@@ -195,6 +234,9 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
 
 def main():
     workflow = sys.argv[1]
+    if workflow == "link":
+        link_checkpoint()
+        return
     if workflow not in {"quality", "ci"}:
         raise ValueError("Unsupported workflow")
     sha = os.environ["GITHUB_SHA"]

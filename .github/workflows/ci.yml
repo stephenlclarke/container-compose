@@ -390,7 +390,21 @@ jobs:
           path: container-compose
           fetch-depth: 0
 
+      - name: Check for a successful link in this run
+        id: link
+        if: github.run_attempt > 1
+        working-directory: container-compose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 Tools/ci/reuse_checks.py link
+
+      - name: Confirm verified static link
+        if: steps.link.outputs.verified == 'true'
+        run: echo 'Reused the successful static link from an earlier attempt of this run.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Link Compose against the published fork libraries
+        if: steps.link.outputs.verified != 'true'
         working-directory: container-compose
         env:
           GH_TOKEN: ${{ github.token }}

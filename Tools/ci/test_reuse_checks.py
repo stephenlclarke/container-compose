@@ -53,6 +53,7 @@ class ReuseTests(unittest.TestCase):
                                   conclusion="success", runner_name="GitHub Actions 1",
                                   labels=["xcode-27" if key in rc.FILES else "ubuntu-24.04"],
                                   steps=[dict(name=step, conclusion="success") for step in steps])
+        self.jobs["enhanced"]["steps"].append(dict(name=rc.LINK, conclusion="success"))
         self.artifacts = [dict(name=f"tested-{TREE}-{TESTED}", expired=False, workflow_run=dict(id=42))]
         self.data = {}
         self.commit = dict(tree=dict(sha=TREE), parents=[dict(sha=BASE), dict(sha=HEAD)])
@@ -93,6 +94,31 @@ class ReuseTests(unittest.TestCase):
         self.jobs["ci"]["conclusion"] = "skipped"
         self.jobs["enhanced"]["steps"][-1]["conclusion"] = "skipped"
         self.assertEqual(set(self.select()), {"release", "stock", "source"})
+
+    def test_retry_keeps_only_a_proven_link_in_the_same_run(self):
+        job = self.jobs["enhanced"]
+        job.update(run_attempt=1, conclusion="failure")
+        job["steps"].append(dict(name="Checkout container-compose", conclusion="success"))
+        with patch.object(rc, "api", return_value={"jobs": [job]}) as api:
+            self.assertFalse(rc.previous_link(42, 1, HEAD))
+            api.assert_not_called()
+            self.assertTrue(rc.previous_link(42, 2, HEAD))
+            api.assert_called_once_with("actions/runs/42/attempts/1/jobs?per_page=100")
+            self.assertFalse(rc.previous_link(43, 2, HEAD))
+            self.assertFalse(rc.previous_link(42, 2, BASE))
+            job["steps"][-2]["conclusion"] = "failure"
+            self.assertFalse(rc.previous_link(42, 2, HEAD))
+            job["steps"][-2]["conclusion"] = "success"
+            job["steps"][1]["conclusion"] = "failure"
+            self.assertFalse(rc.previous_link(42, 2, HEAD))
+
+    def test_restored_link_requires_a_successful_confirmation(self):
+        job = self.jobs["enhanced"]
+        job["steps"][-1]["conclusion"] = "skipped"
+        self.assertNotIn("enhanced", self.select())
+        job["steps"].append(dict(name=rc.RESTORED, conclusion="success"))
+        self.assertIn("enhanced", self.select())
+        self.assertIn("if: steps.link.outputs.verified != 'true'", CI)
 
     def test_only_trusted_successful_runs(self):
         original = self.run_info
