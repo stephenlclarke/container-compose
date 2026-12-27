@@ -19,6 +19,7 @@ package remote
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -35,7 +36,7 @@ func TestCacheDirUsesXDGCacheHome(t *testing.T) {
 	}
 }
 
-func TestCacheDirUsesMacOSHomeCache(t *testing.T) {
+func TestCacheDirUsesPlatformHomeCache(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", "")
 	t.Setenv("HOME", home)
@@ -44,7 +45,10 @@ func TestCacheDirUsesMacOSHomeCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cacheDir returned error: %v", err)
 	}
-	want := filepath.Join(home, "Library", "Caches", cacheDirectoryName)
+	want := filepath.Join(home, ".cache", cacheDirectoryName)
+	if runtime.GOOS == "darwin" {
+		want = filepath.Join(home, "Library", "Caches", cacheDirectoryName)
+	}
 	if cache != want {
 		t.Fatalf("cacheDir = %q, want %q", cache, want)
 	}
