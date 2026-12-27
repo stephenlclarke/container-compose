@@ -201,7 +201,7 @@ Useful focused targets are:
 | `make test` | Swift and Go unit/integration-style tests that do not require a live runtime. |
 | `make ci-fast` | Source checks, tests, helper build, and CLI smoke without coverage export. |
 | `make release-gate` | Full builder, containerization, container, Compose CI, isolated runtime smoke suite, and pinned Docker Compose comparison suite; required before stable package dispatch. |
-| `make release-gate-hosted` | Recoverable release-specific sibling validation: builder-shim checks/coverage/build, containerization checks/build/examples/docs/coverage, Container checks/build/dSYM/docs/unit coverage, and Homebrew formula syntax. Exact green Compose main CI is reused instead of replayed. |
+| `make release-gate-hosted` | Verify the immutable Current assets, producer runs, signed guest digest and matched Homebrew formulae for the release candidate. |
 | `make ci-release` | Full release gate plus the release package build. |
 | `make check` | Run lint, documentation, runtime-neutrality, stack-consistency, upstream-handoff, and license checks. |
 | `make coverage-check` | Enforce separate ComposeCore, runtime SPI, provider, plugin, aggregate first-party Swift, and Go coverage floors. |
@@ -443,13 +443,11 @@ formula syntax, the isolated Swift runtime suite, and the pinned Compose compari
 suite, including live `build --check` against the matched container backend.
 The Container integration segment uses a per-candidate ignored test app/log root,
 so it cannot inherit or leave persistent macOS runtime state between release-gate
-runs. The post-tag Stable Release Gate runs its checkpointed, non-live sibling
-proof on the dedicated self-hosted Mac from an immutable release-control
-checkout against immutable source, runtime, and tap checkouts. Main CI is
-already green at the exact candidate SHA, so this proof does not replay Compose
-validation. Each release-specific sibling target has its own exact-input
-checkpoint; the local full gate remains mandatory for runtime integration and
-Docker Compose parity. When release
+runs. The post-tag Stable Release Gate runs on a GitHub-hosted Mac.
+It checks the published stack against the signed tag and the immutable source
+and tap checkouts. It reuses successful main CI and the published binaries.
+The local full gate covers runtime integration and Docker Compose parity.
+When release
 preparation changes `container`'s exact `containerization` package pin, the
 helper applies the sole deterministic automation exception above: it verifies
 one release-generated commit changes only `Package.swift` and
@@ -461,8 +459,9 @@ verifies the promoted main tree still matches the locally gated candidate before
 it tags, and refuses to promote any other sibling source main: feature changes
 must already be merged through their own reviewable pull requests. A
 successful hosted gate records a candidate-bound GitHub Actions release-authority
-check on that tag commit; the package workflow requires that check, then repeats
-`make ci` before it publishes assets or updates the tap.
+check on the tag commit. The package workflow verifies this check, changes
+only the Current plugin channel metadata and verifies the signatures again
+before it publishes the stable assets and updates the tap.
 
 The package workflow also requires the repository secrets
 `DEVELOPER_ID_APPLICATION_P12_BASE64` and
@@ -557,7 +556,7 @@ Current and stable **packaging** select a GitHub-hosted Apple Silicon Mac. Befor
 
 After a publication failure, rerun the failed jobs in the same Actions run. If the signed Compose archive was uploaded, the retry verifies the checksum, hosted attestation and signature, then uses those bytes. It compiles and signs Compose only if that run has no retained package. A prior run's archive is not a substitute for this run's signed output.
 
-The legacy scheduled controller, stable gate and Current Demo below are separate workflows. Keep them disabled during the hosted migration. Do not register the supervised test Mac to run them. Its only role is to download the agreed candidate and verified dependencies, run the native cases under supervision, and return results for those exact bytes. Do not publish a newly built archive on the strength of results for an earlier archive.
+The stable gate runs on a GitHub-hosted Apple Silicon Mac with Xcode 27.3. For a numbered release, verify the immutable Current package for that exact commit, then run the stable gate. Promotion verifies the Current digest, attestation, signatures, version and dependency pins. It changes only the lane and branch in `build-info.json`, then attests the stable archive. The legacy scheduled controller and Current Demo remain disabled. Do not register the supervised test Mac to run them. Its only role is to download the agreed candidate and verified dependencies, run the native cases under supervision, and return results for those exact bytes. Do not publish a newly built archive on the strength of results for an earlier archive.
 
 The previous unattended setup used this command (historical reference, not part of supervised testing):
 

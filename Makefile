@@ -2223,13 +2223,7 @@ container-stack-release-validation:
 		"$(CONTAINER_STACK_REPO)" "$(HOMEBREW_TAP_REPO)"
 
 container-stack-hosted-release-validation:
-	environment_fingerprint="$$( $(PYTHON) ./Tools/ci/fingerprint-release-environment.py)" && \
-		RELEASE_GATE_INHERITED_ENVIRONMENT_FINGERPRINT="$$environment_fingerprint" \
-		RELEASE_GATE_STACK_TIMEOUT_SECONDS="$(RELEASE_GATE_STACK_TIMEOUT_SECONDS)" \
-		RELEASE_GATE_TOOL_FINGERPRINT="$(RELEASE_GATE_TOOL_FINGERPRINT)" \
-		./Tools/ci/run-stack-release-validation.sh hosted "$(CURDIR)" \
-		"$(CONTAINER_BUILDER_SHIM_STACK_REPO)" "$(CONTAINERIZATION_STACK_REPO)" \
-		"$(CONTAINER_STACK_REPO)" "$(HOMEBREW_TAP_REPO)"
+	bash Tools/release/verify-published-stack.sh "$(HOMEBREW_TAP_REPO)"
 
 docker-compose-reference:
 	DOCKER_COMPOSE="$(DOCKER_COMPOSE_REFERENCE)" DOCKER_COMPOSE_REFERENCE_VERSION="$(DOCKER_COMPOSE_REFERENCE_VERSION)" \

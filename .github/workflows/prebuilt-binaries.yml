@@ -1406,7 +1406,7 @@ jobs:
           printf 'reused=true\n' >> "$GITHUB_OUTPUT"
 
       - name: Install Developer ID application certificate
-        if: steps.recovered-package.outputs.reused != 'true'
+        if: steps.recovered-package.outputs.reused != 'true' && needs.resolve-publish-context.outputs.ref_type == 'branch'
         env:
           DEVELOPER_ID_APPLICATION_P12_BASE64: ${{ secrets.DEVELOPER_ID_APPLICATION_P12_BASE64 }}
           DEVELOPER_ID_APPLICATION_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_P12_PASSWORD }}
@@ -1642,14 +1642,14 @@ jobs:
       # The signed runtime and guest use the same revisions as the SDK lock.
       # Sibling checkouts verify provenance and never override the SDK.
       - name: Set up Go
-        if: steps.recovered-package.outputs.reused != 'true'
+        if: steps.recovered-package.outputs.reused != 'true' && needs.resolve-publish-context.outputs.ref_type == 'branch'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: container-compose/Tools/compose-normalizer/go.mod
           cache: false
 
       - name: Build release package
-        if: steps.recovered-package.outputs.reused != 'true'
+        if: steps.recovered-package.outputs.reused != 'true' && needs.resolve-publish-context.outputs.ref_type == 'branch'
         run: |
           make package-release COMPOSE_SDK=published \
             PLUGIN_ARCHIVE="${RUNNER_TEMP}/${{ steps.lane.outputs.asset }}" \
@@ -1660,6 +1660,33 @@ jobs:
           CONTAINER_COMPOSE_BRANCH: ${{ needs.resolve-publish-context.outputs.ref_name }}
           CONTAINER_COMPOSE_COMMIT: ${{ needs.resolve-publish-context.outputs.sha }}
           CONTAINER_COMPOSE_LANE: ${{ steps.lane.outputs.package_lane }}
+
+      - name: Promote signed Current binaries for the same source
+        if: steps.recovered-package.outputs.reused != 'true' && needs.resolve-publish-context.outputs.ref_type == 'tag'
+        working-directory: container-compose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
+          RELEASE_VERSION: ${{ needs.resolve-publish-context.outputs.ref_name }}
+          ASSET: ${{ steps.lane.outputs.asset }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          current="current-$PUBLISH_SHA"
+          name="container-compose-plugin-current-${PUBLISH_SHA:0:12}-arm64.tar.gz"
+          archive="$RUNNER_TEMP/$name"
+          digest="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$current" |
+            jq -er --arg name "$name" 'select(.immutable and .prerelease and (.draft | not)) |
+              .assets[] | select(.name == $name and .state == "uploaded") | .digest')"
+          gh release download "$current" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP"
+          [[ "$digest" == "sha256:$(shasum -a 256 "$archive" | awk '{print $1}')" ]]
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/prebuilt-binaries.yml" \
+            --source-ref refs/heads/main --source-digest "$PUBLISH_SHA" --deny-self-hosted-runners
+          Tools/release/verify-developer-id-archive.sh "$archive"
+          python3 Tools/release/promote-current-plugin.py "$archive" "$RUNNER_TEMP/$ASSET" \
+            "$RELEASE_VERSION" "$PUBLISH_SHA" Tools/release/stack-refs.json
+          python3 Tools/release/write-sha256-sidecar.py "$RUNNER_TEMP/$ASSET"
 
       - name: Verify Developer ID signed release archives
         shell: bash
@@ -1672,7 +1699,7 @@ jobs:
             "${{ steps.runtime-package.outputs.local_asset }}"
 
       - name: Remove Developer ID signing keychain
-        if: always()
+        if: always() && needs.resolve-publish-context.outputs.ref_type == 'branch'
         env:
           DEVELOPER_ID_KEYCHAIN: ${{ runner.temp }}/container-compose-developer-id-${{ github.run_id }}-${{ github.run_attempt }}.keychain-db
           DEVELOPER_ID_ORIGINAL_KEYCHAINS: ${{ runner.temp }}/container-compose-developer-id-${{ github.run_id }}-${{ github.run_attempt }}.keychains
