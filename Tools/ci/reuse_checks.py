@@ -42,6 +42,8 @@ STEPS = {
     "enhanced": ("Enhanced Runtime", *MAC,
                  "Run coverage gate", "Run built CLI smoke", "Retain enhanced coverage for this run"),
     "source": ("Source Checks", "Run source checks"),
+    "markdown": ("Validate", "Validate Markdown"),
+    "handoff": ("Validate", "Check handoff registry"),
     "ci": ("Tool Tests (ci)", "Run tool tests"),
     "release": ("Tool Tests (release)", "Run tool tests"),
     "style": ("SwiftLint/SwiftFormat", "Run deterministic Swift style checks"),
@@ -69,6 +71,12 @@ def trusted(run, head, tree, event, workflow):
 def passed(jobs, run, key, *, link_only=False):
     name, *required = STEPS[key]
     matches = [j for j in jobs if j["name"] == name]
+    if key in {"markdown", "handoff"}:
+        # Both protections are named Validate. Only the lightweight job
+        # performs these steps. The other job must be skipped.
+        if len(matches) != 2 or sum(j["conclusion"] == "skipped" for j in matches) != 1:
+            return False
+        matches = [j for j in matches if j["conclusion"] != "skipped"]
     if len(matches) != 1:
         return False
     job = matches[0]
@@ -207,7 +215,12 @@ def unchanged_runtime(base, sha):
 
 
 def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=False):
-    wanted = {"style"} if workflow == "quality" else (set(STEPS) - {"style", "receipt"}) | {"link"}
+    if workflow == "quality":
+        wanted = {"style"}
+    elif workflow == "lightweight":
+        workflow, wanted = "ci", {"markdown", "handoff"}
+    else:
+        wanted = {"source", "ci", "release", "enhanced", "stock", "link"}
     candidates = []
     # A squash loses the PR parent. Reconstruct it only for an unambiguous
     # GitHub merge. The checkout receipt must still prove both parents.
@@ -268,6 +281,8 @@ def main():
         return
     if workflow not in {"quality", "ci"}:
         raise ValueError("Unsupported workflow")
+    if workflow == "ci" and os.getenv("HEAVY") == "false":
+        workflow = "lightweight"
     sha = os.environ["GITHUB_SHA"]
     rev = subprocess.check_output(["git", "show", "-s", "--format=%H %T %P", "HEAD"], text=True)
     checkout, tree, *parents = rev.split()

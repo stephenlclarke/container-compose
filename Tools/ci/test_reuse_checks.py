@@ -95,6 +95,21 @@ class ReuseTests(unittest.TestCase):
         self.jobs["enhanced"]["steps"][-1]["conclusion"] = "skipped"
         self.assertEqual(set(self.select()), {"release", "stock", "source"})
 
+    def test_lightweight_merge_checks_markdown_and_handoff_separately(self):
+        def light():
+            with patch.object(rc, "api", self.api):
+                return rc.select("lightweight", MERGED, TREE, [BASE, HEAD], self.folder, False)
+        self.assertEqual(light(), {})
+        self.jobs["handoff"]["conclusion"] = "skipped"
+        self.assertEqual(set(light()), {"markdown"})
+        self.jobs["markdown"]["steps"].extend(self.jobs["handoff"]["steps"])
+        self.assertEqual(set(light()), {"markdown", "handoff"})
+        self.jobs["markdown"]["conclusion"] = "failure"
+        self.assertEqual(light(), {})
+        for key in ("markdown", "handoff"):
+            self.assertIn("- name: " + rc.STEPS[key][1] + "\n", CI)
+            self.assertIn(f"needs.changes.outputs.{key}_verified != 'true'", CI)
+
     def test_squash_still_requires_one_exact_merged_pr_and_tested_parents(self):
         pr = dict(merged_at="time", merge_commit_sha=MERGED, user=dict(login=rc.OWNER),
                   head=dict(sha=HEAD, repo=dict(full_name=rc.REPO)),

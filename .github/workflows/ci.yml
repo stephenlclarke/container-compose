@@ -52,6 +52,8 @@ jobs:
     name: Detect Relevant Changes
     runs-on: ubuntu-24.04
     outputs:
+      markdown_verified: ${{ steps.previous.outputs.markdown }}
+      handoff_verified: ${{ steps.previous.outputs.handoff }}
       source: ${{ steps.previous.outputs.source }}
       stock: ${{ steps.previous.outputs.stock }}
       enhanced: ${{ steps.previous.outputs.enhanced }}
@@ -132,6 +134,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAVY: ${{ steps.filter.outputs.heavy }}
         run: python3 Tools/ci/reuse_checks.py ci
 
       - name: Record the precise checkout used for validation
@@ -1159,18 +1162,19 @@ jobs:
     needs: changes
     if: needs.changes.outputs.heavy != 'true'
     runs-on: ubuntu-24.04
-    env:
-      HANDOFF_CHANGE: ${{ needs.changes.outputs.handoff }}
     steps:
       - name: Checkout container-compose
+        if: needs.changes.outputs.markdown_verified != 'true' || (needs.changes.outputs.handoff == 'true' && needs.changes.outputs.handoff_verified != 'true')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: Install Markdown lint
+        if: needs.changes.outputs.markdown_verified != 'true'
         run: npm install --global markdownlint-cli@0.48.0
 
-      - name: Validate Markdown and handoff sources
+      - name: Validate Markdown
+        if: needs.changes.outputs.markdown_verified != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1178,6 +1182,11 @@ jobs:
           if (( ${#markdown_files[@]} > 0 )); then
             markdownlint "${markdown_files[@]}"
           fi
-          if [[ "${HANDOFF_CHANGE}" == "true" ]]; then
-            make upstream-handoff-registry-check
-          fi
+
+      - name: Check handoff registry
+        if: needs.changes.outputs.handoff == 'true' && needs.changes.outputs.handoff_verified != 'true'
+        run: make upstream-handoff-registry-check
+
+      - name: Confirm verified documentation checks
+        if: needs.changes.outputs.markdown_verified == 'true'
+        run: echo 'Verified Markdown from the matching PR checkout.' >> "$GITHUB_STEP_SUMMARY"

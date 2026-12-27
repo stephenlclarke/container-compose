@@ -500,8 +500,9 @@ checkout with the pinned Xcode. When coverage expires or tests fail after
 a successful link, a matching merge or tag can also reuse the link check
 while regenerating the report. No cached executable is needed.
 
-Documentation-only pushes validate documentation without starting either
-runtime or publishing a Current package. Main and tag scans keep their own
+Documentation-only pushes verify the PR Markdown and handoff checks
+separately. They run any missing checks without starting either runtime
+or publishing a Current package. Main and tag scans keep their own
 commit identities. Signing and release verification remain separate.
 
 GitHub Actions checks the source, macOS runtime, formatting, SonarCloud results and Homebrew formula syntax. Package publication runs separately. Run the sanitizers locally. CodeQL also supports manual recovery for a published release. Both the full and documentation/formula-only paths
