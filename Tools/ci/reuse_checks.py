@@ -248,6 +248,7 @@ def controller_checks(paths):
     allowed = {b"Tools/release/stable-release-preflight.py",
                b"Tools/release/container-compose.rb.in",
                b"Tools/release/update-homebrew-formula.py",
+               b"Tools/release/update-homebrew-container-formula.py",
                b"Tools/release/render-homebrew-stack-formulae.sh",
                b"Tools/release/publish-github-release.sh",
                b"Tools/release/unattended-release-request.py",

@@ -32,6 +32,8 @@ TEMPLATE = """class Container < Formula
   version "main-release.1"
   sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
+  depends_on macos: :sequoia
+
   def post_install
     compose_plugin = HOMEBREW_PREFIX/"opt/container-compose/libexec/container-plugins/compose"
   end
@@ -109,6 +111,7 @@ class UpdateHomebrewContainerFormulaTests(unittest.TestCase):
 
             subprocess.run(["ruby", "-c", str(formula)], check=True)
             self.assertIn("class Container < Formula", rendered)
+            self.assertIn("  depends_on macos: :tahoe", rendered)
             self.assertIn(
                 "releases/download/0.6.70/container-release-arm64.tar.gz",
                 rendered,
