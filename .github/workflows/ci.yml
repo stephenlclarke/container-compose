@@ -677,14 +677,14 @@ jobs:
           test -s sonar-main-recovery/Tools/compose-normalizer/coverage.out
 
       - name: Download stock adapter coverage
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stock-coverage-${{ github.sha }}
           path: reports
 
       - name: Download enhanced coverage
         if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: enhanced-coverage-${{ github.sha }}
           path: container-compose
