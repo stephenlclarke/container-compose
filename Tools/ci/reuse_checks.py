@@ -218,7 +218,8 @@ def inspect_run(run, tree, parents, directory, wanted, *, jobs=None):
 
 CONTROLLERS = {b"Tools/ci/reuse_checks.py", b"Tools/ci/test_reuse_checks.py",
                b"Tools/ci/test_family_checks.py", b".github/actions/verified-checks/action.yml",
-               b".github/actions/verified-checks/verify.py", b".github/workflows/quality.yml"}
+               b".github/actions/verified-checks/verify.py", b".github/workflows/quality.yml",
+               b".github/workflows/container-runtime-admission.yml"}
 RELEASE_ASSERTIONS = {
     b"docs/guides/BUILD.md": "test_active_documentation_has_no_singleton_current_release_pointer",
     b".github/workflows/ci.yml": "test_release_sonar_step_preserves_and_restores_canonical_main",

@@ -498,6 +498,11 @@ CI can use the direct main base's release suite. If a permitted correction
 touches the build guide or CI workflow, it runs the affected release
 assertions before accepting that suite.
 
+The Container download check verifies the archive and attestation on the PR.
+For that same tested tree, main checks the live release, digest, tag and
+dependency locks. Without a valid PR receipt it downloads and verifies the
+archive itself. Publication fetches the actual bytes for the distribution.
+
 A change to the workflow, source, lock files or pinned toolchain changes
 the tree. For edits limited to listed controller tests, release automation
 and guide text, CI can reuse the direct main base's runtime reports.

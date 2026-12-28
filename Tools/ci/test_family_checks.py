@@ -20,6 +20,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -72,6 +73,35 @@ class FamilyEvidence(unittest.TestCase):
     def check(self):
         with patch.object(family, "request", self.request):
             return family.recover(REPO, "ci.yml", self.spec, SHA, BASE, self.dest)
+
+    def test_container_download_requires_both_steps_on_the_tested_merge(self):
+        workflow = "container-runtime-admission.yml"
+        text = (PATH.parents[2] / "workflows" / workflow).read_text()
+        spec = json.loads(text.split("spec: >-", 1)[1].split("      - name:", 1)[0])
+        self.assertEqual(spec["workflow"], workflow)
+        self.assertIn("if: steps.verified.outputs.test != 'true'", text)
+        self.assertIn("--check-metadata Package.resolved", text)
+        repo = family.OWNER + "/" + spec["repo"]
+        self.run.update(repository=dict(full_name=repo), head_repository=dict(full_name=repo),
+                        path=".github/workflows/" + workflow)
+        self.artifact["name"] = spec["prefix"] + TESTED
+        steps = spec["checks"]["test"]["steps"]
+        self.assertEqual(len(steps), 2)
+        for step in steps:
+            self.assertIn("- name: " + step, text)
+        job = dict(self.jobs[0], name="download", labels=["ubuntu-24.04"],
+                   steps=[dict(name=step, conclusion="success") for step in steps])
+        self.jobs = [job]
+        def recover():
+            with patch.object(family, "request", lambda path: self.request(path.replace(workflow, "ci.yml"))):
+                return family.recover(repo, workflow, spec, SHA, BASE, self.dest)
+        self.assertEqual(recover(), {"test": 10})
+        for step in job["steps"]:
+            step["conclusion"] = "skipped"
+            self.assertFalse(recover())
+            step["conclusion"] = "success"
+        self.tested["tree"] = dict(sha=BASE)
+        self.assertFalse(recover())
 
     def test_exact_merge(self):
         self.assertEqual(self.check(), {"test": 10, "stock": 10})

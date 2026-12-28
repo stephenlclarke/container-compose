@@ -29,6 +29,7 @@ on:
     paths: *inputs
 
 permissions:
+  actions: read
   contents: read
   attestations: read
 
@@ -41,7 +42,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Check the tested PR archive
+        if: github.event_name == 'push'
+        id: verified
+        uses: ./.github/actions/verified-checks
+        with:
+          spec: >-
+            {"repo":"container-compose","workflow":"container-runtime-admission.yml",
+             "prefix":"runtime-checked-","checks":{"test":{"job":"download","labels":["ubuntu-24.04"],
+             "steps":["Verify the published archive against the Compose lock","Record verified archive checkout"]}}}
+      - name: Confirm the release still points to the verified digest
+        if: steps.verified.outputs.test == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash Tools/release/fetch-container-runtime-release.sh Tools/release/stack-refs.json --check-metadata Package.resolved
       - name: Verify the published archive against the Compose lock
+        if: steps.verified.outputs.test != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -49,4 +65,12 @@ jobs:
           refs=Tools/release/stack-refs.json
           archive="$RUNNER_TEMP/container-homebrew-main-release-arm64.tar.gz"
           bash Tools/release/fetch-container-runtime-release.sh "$refs" "$archive" Package.resolved
-          shasum -a 256 "$archive"
+      - name: Record verified archive checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: runtime-checked-${{ github.sha }}
+          path: Tools/release/stack-refs.json
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
