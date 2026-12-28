@@ -312,6 +312,12 @@ def correction_inputs(paths, kind, old, head):
         return set()
     if coverage_repair(paths):
         return coverage_inputs(paths, old, head)
+    # Changes confined to the Homebrew release recipe leave the CI suite
+    # intact. Still require source checks and the release suite on this head.
+    recipe = {b"Tools/release/render-homebrew-stack-formulae.sh",
+              b"Tools/release/container-compose.rb.in", b"Tools/release/test_container_stack_release.py"}
+    if paths and paths <= recipe:
+        return {"ci", "stock", "enhanced", "link"}
     # Only the CI suite reads the verifier and its tests. Source checks
     # always validate licence headers.
     verifier = CONTROLLERS - {b".github/actions/verified-checks/action.yml"}
