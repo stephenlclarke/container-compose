@@ -489,7 +489,14 @@ checkout receipt. Edits confined to the family action, this guide or the
 verifier can keep completed runtime and release-tool checks, even when
 GitHub cancelled other jobs. Verifier changes rerun the CI-tool suite.
 The classifier records each retained suite for the merge. Source checks
-still run on the correction.
+still run on the correction. SwiftLint and SwiftFormat also accept a
+verified pass from the preceding PR commit when only independent CI,
+release tooling or documentation changed. The merge checks that the PR
+recorded this pass before skipping the Mac job. Formatter settings or
+driver changes require a full style check. For listed verifier-only changes,
+CI can use the direct main base's release suite. If a permitted correction
+touches the build guide or CI workflow, it runs the affected release
+assertions before accepting that suite.
 
 A change to the workflow, source, lock files or pinned toolchain changes
 the tree. For edits limited to listed controller tests, release automation

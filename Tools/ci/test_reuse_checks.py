@@ -125,7 +125,7 @@ class ReuseTests(unittest.TestCase):
         def squash(records):
             def api(path, raw=False):
                 return records if path == f"commits/{MERGED}/pulls" else self.api(path, raw)
-            with patch.object(rc, "api", api), patch.object(rc, "unchanged_runtime", return_value=False):
+            with patch.object(rc, "api", api), patch.object(rc, "changed_paths", return_value={b"Makefile"}):
                 return rc.select("ci", MERGED, TREE, [BASE], self.folder, False, base=BASE)
         self.assertIn("stock", squash([pr]))
         for records in ([], [pr, pr], [dict(pr, merged_at=None)], [dict(pr, merge_commit_sha=TESTED)],
@@ -210,13 +210,32 @@ class ReuseTests(unittest.TestCase):
             selected = rc.select("ci", TESTED, HEAD, [BASE, HEAD], self.folder, False,
                                  base=BASE, is_pr=True)
         self.assertEqual(set(selected), {"stock", "enhanced"})
+        with patch.object(rc, "api", self.api), patch.object(rc.subprocess, "check_output",
+                side_effect=[b"Tools/ci/reuse_checks.py\0.github/workflows/quality.yml\0", TREE]):
+            selected = rc.select("ci", TESTED, HEAD, [BASE, HEAD], self.folder, False,
+                                 base=BASE, is_pr=True)
+        self.assertEqual(set(selected), {"stock", "enhanced", "release"})
 
     def test_unrecognised_runtime_inputs_invalidate_both_profiles(self):
         for path in ("Sources/a.swift", "Package.stock.resolved", "Tools/release/stack-refs.json",
                      ".github/workflows/ci.yml", "Makefile", "new-driver", "Tests/t.swift"):
-            with self.subTest(path=path), patch.object(rc.subprocess, "check_output",
-                    return_value=b"Tools/ci/test_ok.py\0" + path.encode() + b"\0"):
-                self.assertFalse(rc.unchanged_runtime(BASE, TESTED))
+            with self.subTest(path=path):
+                self.assertFalse(rc.controller_checks({b"Tools/ci/test_ok.py", path.encode()}))
+
+    def test_controller_changes_keep_release_except_for_affected_assertions(self):
+        self.assertEqual(rc.controller_checks(rc.CONTROLLERS | {b"docs/guides/BUILD.md"}),
+                         {"stock", "enhanced", "release"})
+        self.assertEqual(rc.controller_checks({b"Tools/release/test_policy.py"}), {"stock", "enhanced"})
+        selected = {"release": 42, "stock": 42}
+        with patch.object(rc.subprocess, "run") as run:
+            rc.confirm_release(rc.CONTROLLERS, selected)
+            run.assert_not_called()
+            rc.confirm_release({b"docs/guides/BUILD.md"}, selected)
+            self.assertTrue(run.call_args.args[0][-1].endswith(rc.RELEASE_ASSERTIONS[b"docs/guides/BUILD.md"]))
+            self.assertIn("release", selected)
+            run.side_effect = subprocess.TimeoutExpired("unittest", 45)
+            rc.confirm_release({b".github/workflows/ci.yml"}, selected)
+            self.assertEqual(selected, {"stock": 42})
 
     def test_direct_pr_update_retains_only_independent_successes(self):
         pr = dict(number=1, head=dict(sha=MERGED, ref="topic", repo=dict(full_name=rc.REPO)),
@@ -225,8 +244,8 @@ class ReuseTests(unittest.TestCase):
         self.run_info.update(head_branch="topic", pull_requests=[dict(number=1)],
                              status="completed", conclusion="cancelled")
         def check(*args):
-            with patch.object(rc, "api", self.api), patch.object(rc.subprocess, "check_output",
-                    side_effect=[HEAD, *args, TREE]):
+            with patch.object(rc, "api", self.api), patch.object(rc, "confirm_release"), patch.object(
+                    rc.subprocess, "check_output", side_effect=[HEAD, *args, TREE]):
                 return rc.prior_pr(payload, [BASE, MERGED], self.folder)
         action = b".github/actions/verified-checks/action.yml\0"
         self.assertEqual(set(check(action)), {"stock", "enhanced", "release", "ci"})
@@ -247,6 +266,35 @@ class ReuseTests(unittest.TestCase):
         self.assertFalse(check(action))
         pr["base"]["sha"] = HEAD
         self.assertFalse(rc.prior_pr(payload, [BASE, MERGED], self.folder))
+
+    def test_style_correction_and_merge_need_verified_success(self):
+        pr = dict(number=1, head=dict(sha=MERGED, ref="topic", repo=dict(full_name=rc.REPO)),
+                  base=dict(sha=BASE, ref="main"))
+        payload = dict(action="synchronize", before=HEAD, after=MERGED, pull_request=pr)
+        self.run_info.update(head_branch="topic", pull_requests=[dict(number=1)],
+                             path=".github/workflows/quality.yml")
+        job = self.jobs["style"]
+        job["labels"] = ["macos-26"]
+
+        def check(path):
+            with patch.object(rc, "api", self.api), patch.object(rc.subprocess, "check_output",
+                    side_effect=[HEAD, path.encode(), TREE]):
+                return rc.prior_pr(payload, [BASE, MERGED], self.folder, "quality")
+
+        self.assertEqual(check(".github/workflows/ci.yml"), {"style": 42})
+        for path in ("Sources/a.swift", "Tests/b.swift", ".swiftlint.yml", ".swiftformat",
+                     "Tools/ci/swift-style.py", "Makefile", ".github/workflows/quality.yml"):
+            with self.subTest(path=path):
+                self.assertFalse(check(path))
+        job["conclusion"] = "skipped"
+        self.assertFalse(check("Tools/ci/reuse_checks.py"))
+        with patch.object(rc, "api", self.api):
+            for step in ("Verify successful checks for the tested tree", "Confirm verified Swift style"):
+                self.assertFalse(rc.select("quality", MERGED, TREE, [BASE, HEAD], self.folder, False))
+                self.jobs["receipt"]["steps"].append(dict(name=step, conclusion="success"))
+            self.assertEqual(rc.select("quality", MERGED, TREE, [BASE, HEAD], self.folder, False), {"style": 42})
+            job["conclusion"] = "failure"
+            self.assertFalse(rc.select("quality", MERGED, TREE, [BASE, HEAD], self.folder, False))
 
     def test_retained_suite_requires_both_confirmations_and_no_failed_job(self):
         steps = self.jobs["receipt"]["steps"]
