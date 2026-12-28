@@ -113,6 +113,11 @@ end
                 """.strip(),
             )
 
+    def test_template_stays_within_the_homebrew_audit_width(self) -> None:
+        for number, line in enumerate(TEMPLATE.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip().startswith('url "'):
+                self.assertLessEqual(len(line), 118, f"Homebrew line {number}: {line}")
+
     def test_release_template_renders_a_syntax_valid_live_formula(self) -> None:
         """The source template must not carry versioned release state."""
         with tempfile.TemporaryDirectory() as directory:

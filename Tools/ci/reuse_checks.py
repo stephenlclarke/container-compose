@@ -258,6 +258,12 @@ def controller_checks(paths):
                                                        b"Tools/coverage/test_", b"docs/guides/"))
            for path in other):
         return set()
+    if paths and paths <= {b"Tools/release/container-compose.rb.in",
+                           b"Tools/release/test_update_homebrew_formula.py",
+                           b"Tools/release/render-homebrew-stack-formulae.sh",
+                           b"Tools/release/update-homebrew-formula.py"}:
+        # Only the release suite executes the formula updater and renderer.
+        return set(FILES) | {"ci"}
     return set(FILES) | ({"release"} if other <= {b"docs/guides/BUILD.md"} else set())
 
 
