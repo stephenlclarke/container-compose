@@ -309,15 +309,22 @@ jobs:
   release-gate:
     name: Run Hosted Release Gate
     needs: resolve-candidate
-    runs-on: [self-hosted, macOS, ARM64, container-compose-release]
+    runs-on: xcode-27
     timeout-minutes: 120
     outputs:
       authority_artifact_digest: ${{ steps.upload-authority.outputs.artifact-digest }}
       authority_artifact_id: ${{ steps.upload-authority.outputs.artifact-id }}
       authority_receipt_sha256: ${{ steps.authority-receipt.outputs.sha256 }}
     env:
-      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
+      - name: Verify hosted stable toolchain
+        shell: bash
+        run: |
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == ARM64 ]]
+          [[ "$(xcodebuild -version)" == $'Xcode 27.3\nBuild version 27C47' ]]
+          [[ "$(xcrun --sdk macosx --show-sdk-version)" == 27.3 ]]
+
       - name: Checkout the stable candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -461,42 +468,16 @@ jobs:
           printf 'RELEASE_BUILD_STATE_ROOT=%s\n' "${state_root}" >> "${GITHUB_ENV}"
           printf 'Candidate-keyed release state: %s\n' "${state_root}" >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: container-compose/Tools/compose-normalizer/go.mod
-          cache-dependency-path: container-compose/Tools/compose-normalizer/go.sum
-
-      - name: Cache local repo tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            container-compose/.local/bin
-            container-compose/.local/cache/hawkeye
-          key: ${{ runner.os }}-${{ runner.arch }}-local-tools-hawkeye-v6.5.1
-
-      - name: Provision checksum-pinned repository tools
-        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
-        working-directory: container-compose
-        run: |
-          set -euo pipefail
-          ./scripts/install-hawkeye.sh
-
-      # This self-hosted release runner executes the release-only sibling proof.
-      # The release helper has already run the full packaging/live gate before
-      # it creates the signed source tag, so this stage does not repeat that
-      # installer workload.
-      # Main CI is already green at the exact candidate SHA. This graph runs
-      # only release-specific sibling proofs. Make declares the repository
-      # dependencies and the checkpoint controller retains each exact-input
-      # success so a corrected rerun resumes at the first invalid stage.
       - name: Run recoverable hosted release graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CANDIDATE_SHA: ${{ needs.resolve-candidate.outputs.sha }}
+          RELEASE_GUEST_SHA256: ${{ needs.resolve-candidate.outputs.init_image_sha256 }}
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         run: |
           set -euo pipefail
           checkpoint_root="${RELEASE_BUILD_STATE_ROOT}/checkpoints"
           mkdir -p "${checkpoint_root}"
-          HAWKEYE="${GITHUB_WORKSPACE}/container-compose/.local/bin/hawkeye" \
           CONTAINER_STACK_VALIDATION_CHECKPOINT_DIR="${checkpoint_root}" \
           STACK_SOURCE_ROOT="${GITHUB_WORKSPACE}" \
           CONTAINER_BUILDER_SHIM_STACK_REPO="${GITHUB_WORKSPACE}/container-builder-shim" \

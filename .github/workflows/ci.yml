@@ -52,6 +52,15 @@ jobs:
     name: Detect Relevant Changes
     runs-on: ubuntu-24.04
     outputs:
+      markdown_verified: ${{ steps.previous.outputs.markdown }}
+      handoff_verified: ${{ steps.previous.outputs.handoff }}
+      source: ${{ steps.previous.outputs.source }}
+      stock: ${{ steps.previous.outputs.stock }}
+      enhanced: ${{ steps.previous.outputs.enhanced }}
+      link: ${{ steps.previous.outputs.link }}
+      ci: ${{ steps.previous.outputs.ci }}
+      release: ${{ steps.previous.outputs.release }}
+      matrix: ${{ steps.previous.outputs.matrix }}
       heavy: ${{ steps.filter.outputs.heavy }}
       tools: ${{ steps.filter.outputs.tools }}
       runtime: ${{ steps.filter.outputs.runtime }}
@@ -73,8 +82,8 @@ jobs:
           changed_files="${RUNNER_TEMP}/changed-files.txt"
 
           # Stable tags are immutable release candidates. Always run the full
-          # validation transaction instead of inferring their scope from a
-          # synthetic tag-push diff (whose before SHA is all zeroes).
+          # validation transaction, including verification of prior results.
+          # A tag push has no usable before SHA.
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             python3 Tools/ci/classify-ci-changes.py --full >> "$GITHUB_OUTPUT"
             exit 0
@@ -120,10 +129,57 @@ jobs:
           esac
           python3 Tools/ci/classify-ci-changes.py "$changed_files" >> "$GITHUB_OUTPUT"
 
+      - name: Verify successful checks for the tested tree
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAVY: ${{ steps.filter.outputs.heavy }}
+        run: python3 Tools/ci/reuse_checks.py ci
+
+      - name: Confirm verified ci tool tests
+        if: steps.previous.outputs.ci == 'true'
+        run: echo 'Verified ci tool tests.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Confirm verified release tool tests
+        if: steps.previous.outputs.release == 'true'
+        run: echo 'Verified release tool tests.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record the precise checkout used for validation
+        if: github.repository == 'stephenlclarke/container-compose' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tested-${{ steps.previous.outputs.tree }}-${{ github.sha }}
+          path: .github/workflows/ci.yml
+          if-no-files-found: error
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 30
+
+      - name: Retain verified stock coverage for this run
+        if: steps.previous.outputs.stock == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: stock-coverage-${{ github.sha }}
+          path: ${{ runner.temp }}/verified/stock/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Retain verified enhanced coverage for this run
+        if: steps.previous.outputs.enhanced == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: enhanced-coverage-${{ github.sha }}
+          path: ${{ runner.temp }}/verified/enhanced/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   source_checks:
     name: Source Checks
     needs: changes
-    if: needs.changes.outputs.heavy == 'true'
+    if: needs.changes.outputs.heavy == 'true' && needs.changes.outputs.source != 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout container-compose
@@ -131,6 +187,10 @@ jobs:
         with:
           path: container-compose
           fetch-depth: 0
+
+      - name: Check README layout
+        working-directory: container-compose
+        run: python3 .github/scripts/check-readme.py
 
       - name: Resolve container ref
         id: container-ref
@@ -215,7 +275,7 @@ jobs:
   stock_runtime:
     name: Stock Apple Runtime
     needs: changes
-    if: needs.changes.outputs.heavy == 'true' || github.ref == 'refs/heads/main'
+    if: needs.changes.outputs.heavy == 'true' && needs.changes.outputs.stock != 'true'
     runs-on: xcode-27
     timeout-minutes: 45
     env:
@@ -293,17 +353,12 @@ jobs:
   tool_tests:
     name: Tool Tests (${{ matrix.suite }})
     needs: changes
-    if: needs.changes.outputs.tools == 'true'
+    if: needs.changes.outputs.tools == 'true' && (needs.changes.outputs.ci != 'true' || needs.changes.outputs.release != 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - suite: release
-            target: release-tools-test
-          - suite: ci
-            target: ci-tools-test
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
       - name: Checkout container-compose
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -324,8 +379,8 @@ jobs:
       - changes
       - resolve-canonical-main
     if: >
-      (needs.changes.outputs.runtime == 'true' || github.ref == 'refs/heads/main') &&
-      needs.resolve-canonical-main.result == 'success'
+      (needs.changes.outputs.runtime == 'true' || (github.ref == 'refs/heads/main' && needs.changes.outputs.heavy == 'true')) &&
+      needs.resolve-canonical-main.result == 'success' && needs.changes.outputs.enhanced != 'true'
     # This lane compiles and exercises unit/CLI coverage only. Keep VM-backed
     # integration in the recoverable release graph and use a managed runner
     # here so a host broker disconnect cannot revoke an otherwise valid build.
@@ -351,7 +406,21 @@ jobs:
           path: container-compose
           fetch-depth: 0
 
+      - name: Check for a successful link in this run
+        id: link
+        if: github.run_attempt > 1 && needs.changes.outputs.link != 'true'
+        working-directory: container-compose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 Tools/ci/reuse_checks.py link
+
+      - name: Confirm verified static link
+        if: steps.link.outputs.verified == 'true' || needs.changes.outputs.link == 'true'
+        run: echo 'Reused the successful static link for this checkout.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Link Compose against the published fork libraries
+        if: steps.link.outputs.verified != 'true' && needs.changes.outputs.link != 'true'
         working-directory: container-compose
         env:
           GH_TOKEN: ${{ github.token }}
@@ -484,19 +553,7 @@ jobs:
           make go-normalizer-build
           printf 'CONTAINER_COMPOSE_NORMALIZER=%s\n' "$PWD/Tools/compose-normalizer/compose-normalizer" >> "$GITHUB_ENV"
 
-      - name: Run quick validation
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 45
-        run: make test cli-smoke-built
-        working-directory: container-compose
-        env:
-          HAWKEYE_AUTO_INSTALL: "1"
-
       - name: Run coverage gate
-        if: >
-          github.ref == 'refs/heads/main' ||
-          github.ref_type == 'tag' ||
-          github.event_name == 'workflow_dispatch'
         timeout-minutes: 45
         run: make coverage-check
         working-directory: container-compose
@@ -504,10 +561,6 @@ jobs:
           HAWKEYE_AUTO_INSTALL: "1"
 
       - name: Run built CLI smoke
-        if: >
-          github.ref == 'refs/heads/main' ||
-          github.ref_type == 'tag' ||
-          github.event_name == 'workflow_dispatch'
         timeout-minutes: 10
         run: make cli-smoke-built
         working-directory: container-compose
@@ -515,7 +568,6 @@ jobs:
           HAWKEYE_AUTO_INSTALL: "1"
 
       - name: Retain enhanced coverage for this run
-        if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: enhanced-coverage-${{ github.sha }}
@@ -534,8 +586,11 @@ jobs:
       - stock_runtime
       - resolve-canonical-main
     if: >
-      (needs.changes.outputs.runtime == 'true' || github.ref == 'refs/heads/main') &&
-      needs.resolve-canonical-main.result == 'success'
+      (needs.changes.outputs.runtime == 'true' || (github.ref == 'refs/heads/main' && needs.changes.outputs.heavy == 'true')) &&
+      !cancelled() && needs.changes.result == 'success' &&
+      needs.resolve-canonical-main.result == 'success' &&
+      (needs.stock_runtime.result == 'success' || (needs.stock_runtime.result == 'skipped' && needs.changes.outputs.stock == 'true')) &&
+      (needs.enhanced_runtime.result == 'success' || (needs.enhanced_runtime.result == 'skipped' && needs.changes.outputs.enhanced == 'true'))
     # Keep both compilers parallel. A scanner retry needs only the reports.
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && 'macos-26' || 'ubuntu-24.04' }}
     timeout-minutes: 250
@@ -930,7 +985,7 @@ jobs:
   resolve-canonical-main:
     name: Resolve Canonical Main
     needs: changes
-    if: needs.changes.outputs.runtime == 'true' || github.ref == 'refs/heads/main'
+    if: needs.changes.outputs.runtime == 'true' || (github.ref == 'refs/heads/main' && needs.changes.outputs.heavy == 'true')
     runs-on: ubuntu-24.04
     outputs:
       artifact_run_id: ${{ steps.main.outputs.artifact_run_id }}
@@ -1067,23 +1122,26 @@ jobs:
       - name: Check parallel validation jobs
         env:
           RESOLVE_CANONICAL_MAIN_RESULT: ${{ needs.resolve-canonical-main.result }}
-          RUNTIME_SELECTED: ${{ needs.changes.outputs.runtime == 'true' || github.ref == 'refs/heads/main' }}
+          RUNTIME_SELECTED: ${{ needs.changes.outputs.runtime == 'true' || (github.ref == 'refs/heads/main' && needs.changes.outputs.heavy == 'true') }}
           SOURCE_CHECKS_RESULT: ${{ needs.source_checks.result }}
+          SOURCE_VERIFIED: ${{ needs.changes.result == 'success' && needs.changes.outputs.source == 'true' }}
           STOCK_RUNTIME_RESULT: ${{ needs.stock_runtime.result }}
+          STOCK_VERIFIED: ${{ needs.changes.result == 'success' && needs.changes.outputs.stock == 'true' }}
+          TOOLS_VERIFIED: ${{ needs.changes.result == 'success' && needs.changes.outputs.ci == 'true' && needs.changes.outputs.release == 'true' }}
           TOOLS_SELECTED: ${{ needs.changes.outputs.tools }}
           TOOL_TESTS_RESULT: ${{ needs.tool_tests.result }}
           VALIDATE_RUNTIME_RESULT: ${{ needs.validate_runtime.result }}
         run: |
           set -euo pipefail
-          if [[ "${SOURCE_CHECKS_RESULT}" != "success" ]]; then
+          if [[ "${SOURCE_CHECKS_RESULT}" != success && ! ( "${SOURCE_CHECKS_RESULT}" == skipped && "${SOURCE_VERIFIED:-false}" == true ) ]]; then
             printf 'Source Checks concluded %s\n' "${SOURCE_CHECKS_RESULT}" >&2
             exit 1
           fi
-          if [[ "${STOCK_RUNTIME_RESULT}" != "success" ]]; then
+          if [[ "${STOCK_RUNTIME_RESULT}" != success && ! ( "${STOCK_RUNTIME_RESULT}" == skipped && "${STOCK_VERIFIED:-false}" == true ) ]]; then
             printf 'Stock Apple Runtime concluded %s\n' "${STOCK_RUNTIME_RESULT}" >&2
             exit 1
           fi
-          if [[ "${TOOLS_SELECTED}" == "true" && "${TOOL_TESTS_RESULT}" != "success" ]]; then
+          if [[ "${TOOLS_SELECTED}" == true && "${TOOL_TESTS_RESULT}" != success && ! ( "${TOOL_TESTS_RESULT}" == skipped && "${TOOLS_VERIFIED:-false}" == true ) ]]; then
             printf 'Tool Tests concluded %s\n' "${TOOL_TESTS_RESULT}" >&2
             exit 1
           fi
@@ -1116,18 +1174,23 @@ jobs:
     needs: changes
     if: needs.changes.outputs.heavy != 'true'
     runs-on: ubuntu-24.04
-    env:
-      HANDOFF_CHANGE: ${{ needs.changes.outputs.handoff }}
     steps:
       - name: Checkout container-compose
+        if: needs.changes.outputs.markdown_verified != 'true' || (needs.changes.outputs.handoff == 'true' && needs.changes.outputs.handoff_verified != 'true')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
+      - name: Check README layout
+        if: needs.changes.outputs.markdown_verified != 'true'
+        run: python3 .github/scripts/check-readme.py
+
       - name: Install Markdown lint
+        if: needs.changes.outputs.markdown_verified != 'true'
         run: npm install --global markdownlint-cli@0.48.0
 
-      - name: Validate Markdown and formula sources
+      - name: Validate Markdown
+        if: needs.changes.outputs.markdown_verified != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1135,9 +1198,11 @@ jobs:
           if (( ${#markdown_files[@]} > 0 )); then
             markdownlint "${markdown_files[@]}"
           fi
-          if [[ -f Tools/release/container-compose.rb.in ]]; then
-            ruby -c Tools/release/container-compose.rb.in
-          fi
-          if [[ "${HANDOFF_CHANGE}" == "true" ]]; then
-            make upstream-handoff-registry-check
-          fi
+
+      - name: Check handoff registry
+        if: needs.changes.outputs.handoff == 'true' && needs.changes.outputs.handoff_verified != 'true'
+        run: make upstream-handoff-registry-check
+
+      - name: Confirm verified documentation checks
+        if: needs.changes.outputs.markdown_verified == 'true'
+        run: echo 'Verified Markdown from the matching PR checkout.' >> "$GITHUB_STEP_SUMMARY"

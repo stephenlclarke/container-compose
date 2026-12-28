@@ -12,6 +12,45 @@ The [Container-family parity development cycle](../architecture/container-family
 
 `main` is the releasable integration branch in each repository. Use short-lived review branches for every human-authored change and land the sibling repositories through their own pull requests before promoting Compose. The sole pre-authorised automation exception is the release helper's fast-forwarded, release-generated `container` package-pin commit, required because Compose cannot resolve an unpublished immutable runtime revision. The helper signs a commit it creates, accepts exactly one commit on reviewed `container` main, requires the generated subject, permits only `Package.swift` and `Package.resolved`, runs that repository's `make check test`, verifies the remote exact head, and then subjects the assembled revisions to the complete local release gate before Compose promotion. Recovery verifies the trusted signature of every retained local candidate and applies exact subject and changed-file allowlists before reuse. It aborts on any other signature, diff, ancestry, or publication result. No feature, hand-written sibling source branch, ordinary checkpoint, or incomplete handoff uses this exception. Do not create long-lived integration or packaging branches.
 
+## Local SDK workspace
+
+Use the Apple silicon Mac for development. The client uses the signed Xcode
+compiler specified by the SDK lock. Select the matching Xcode installation
+before fetching. The first fetch needs GitHub CLI access to the forks. Use
+Python 3.11 or newer. Linux qualification also needs Lima and Go.
+
+```sh
+stack=Tools/stack/stack
+"$stack" fetch --include-sources --linux
+"$stack" plan compose --offline
+"$stack" use --source container-engine-api=../container-engine-api \
+  --source container=../container
+"$stack" test compose --offline
+"$stack" test --offline --linux
+"$stack" reset
+"$stack" plan compose --locked --offline
+```
+
+Omit `--linux` from the fetch for macOS work. A plain fetch restores the
+verified SDK layers. Add `--include-sources` for local development across
+packages. The client keeps selections, caches and build receipts under
+`~/Library/Caches/container-compose/stack`. Local changes to package sources
+and manifests affect the build key. The supported overrides are
+`container-engine-api`, `containerization` and `container`. Use
+`--artifact NAME=/absolute/path/to/receipt.json` to select a local library
+instead. A receipt identifies its sibling library directory, inventory,
+dependencies and compiler. A damaged layer or mismatched input stops the
+build. Local package graphs must remain compatible with the pinned SDK.
+
+`test compose` links the debug plugin and checks its command interface.
+Add `--configuration release` to change the build configuration. Use the
+runtime tests below for lifecycle coverage. `test --linux` runs the five Go
+packages in a private network namespace inside the dedicated `container-dev`
+VM. It copies vendored sources into the guest and returns a coverage profile
+and a receipt to `stack/reports`. No user home directory is mounted.
+`freeze` records a clean source plan in `stack/sets` and rejects private
+binary overrides. It does not publish a release.
+
 ## Requirements
 
 - Apple silicon Mac and macOS 26 for full runtime and parity validation.
@@ -201,7 +240,7 @@ Useful focused targets are:
 | `make test` | Swift and Go unit/integration-style tests that do not require a live runtime. |
 | `make ci-fast` | Source checks, tests, helper build, and CLI smoke without coverage export. |
 | `make release-gate` | Full builder, containerization, container, Compose CI, isolated runtime smoke suite, and pinned Docker Compose comparison suite; required before stable package dispatch. |
-| `make release-gate-hosted` | Recoverable release-specific sibling validation: builder-shim checks/coverage/build, containerization checks/build/examples/docs/coverage, Container checks/build/dSYM/docs/unit coverage, and Homebrew formula syntax. Exact green Compose main CI is reused instead of replayed. |
+| `make release-gate-hosted` | Verify the immutable Current assets, producer runs, signed guest digest and matched Homebrew formulae for the release candidate. |
 | `make ci-release` | Full release gate plus the release package build. |
 | `make check` | Run lint, documentation, runtime-neutrality, stack-consistency, upstream-handoff, and license checks. |
 | `make coverage-check` | Enforce separate ComposeCore, runtime SPI, provider, plugin, aggregate first-party Swift, and Go coverage floors. |
@@ -434,6 +473,45 @@ The dry run validates retained evidence but deliberately reads no token and perf
 
 Run `make upstream-divergence-report` before upstream handoff, runtime-stack promotion, or release review work. The report compares `container`, `containerization`, and `container-builder-shim` against their Apple upstream `main` refs, lists fork-only and upstream-only commit subjects, and checks whether Apple upstream can merge cleanly into the local checkout. Use `make upstream-divergence-check` when the review needs a hard failure, and `make upstream-divergence-release-check` before a stable release so an upstream-behind fork cannot be promoted.
 
+### Reuse successful checks
+
+The PR runs both runtime profiles with coverage when runtime validation is
+selected. A merge to main can use the successful source, tool, style and
+runtime checks for the exact Git tree tested on the same two parents.
+For squash merges, GitHub must identify one merged PR with the same base
+and head as the tested checkout. A tag can use evidence for the same main commit. Only successful jobs from trusted
+owner runs in this repository qualify. A failed sibling job does not
+invalidate successful jobs. A failed or missing checkout receipt does. The workflow
+summary links each reused check to its original run.
+
+On a direct update to the same PR and base, CI also checks the previous
+checkout receipt. Edits confined to the family action, this guide or the
+verifier can keep completed runtime and release-tool checks, even when
+GitHub cancelled other jobs. Verifier changes rerun the CI-tool suite.
+The classifier records each retained suite for the merge. Source checks
+still run on the correction.
+
+A change to the workflow, source, lock files or pinned toolchain changes
+the tree. For edits limited to listed controller tests, release automation
+and guide text, CI can reuse the direct main base's runtime reports.
+It reruns the source and tool checks. A missing or expired report, different runner class, failed step
+or digest mismatch requires fresh work. CI reads only the expected coverage
+files from verified archives. It never executes downloaded PR binaries.
+Coverage reports last seven days. A later merge can carry a verified report
+forward only when the earlier verification and report upload both succeeded.
+The next run checks the digest again. Manual CI dispatch requests fresh checks.
+Use **Re-run failed jobs** for a failed stage of an existing run.
+If a later enhanced test fails, the retry checks the previous attempt of
+that run for a successful static link and CLI version check on the same
+checkout with the pinned Xcode. When coverage expires or tests fail after
+a successful link, a matching merge or tag can also reuse the link check
+while regenerating the report. No cached executable is needed.
+
+Documentation-only pushes verify the PR Markdown and handoff checks
+separately. They run any missing checks without starting either runtime
+or publishing a Current package. Main and tag scans keep their own
+commit identities. Signing and release verification remain separate.
+
 GitHub Actions checks the source, macOS runtime, formatting, SonarCloud results and Homebrew formula syntax. Package publication runs separately. Run the sanitizers locally. CodeQL also supports manual recovery for a published release. Both the full and documentation/formula-only paths
 publish the required `CI / Validate` result. The
 stable release helper runs `make release-gate` locally against the candidate
@@ -443,13 +521,11 @@ formula syntax, the isolated Swift runtime suite, and the pinned Compose compari
 suite, including live `build --check` against the matched container backend.
 The Container integration segment uses a per-candidate ignored test app/log root,
 so it cannot inherit or leave persistent macOS runtime state between release-gate
-runs. The post-tag Stable Release Gate runs its checkpointed, non-live sibling
-proof on the dedicated self-hosted Mac from an immutable release-control
-checkout against immutable source, runtime, and tap checkouts. Main CI is
-already green at the exact candidate SHA, so this proof does not replay Compose
-validation. Each release-specific sibling target has its own exact-input
-checkpoint; the local full gate remains mandatory for runtime integration and
-Docker Compose parity. When release
+runs. The post-tag Stable Release Gate runs on a GitHub-hosted Mac.
+It checks the published stack against the signed tag and the immutable source
+and tap checkouts. It reuses successful main CI and the published binaries.
+The local full gate covers runtime integration and Docker Compose parity.
+When release
 preparation changes `container`'s exact `containerization` package pin, the
 helper applies the sole deterministic automation exception above: it verifies
 one release-generated commit changes only `Package.swift` and
@@ -461,8 +537,9 @@ verifies the promoted main tree still matches the locally gated candidate before
 it tags, and refuses to promote any other sibling source main: feature changes
 must already be merged through their own reviewable pull requests. A
 successful hosted gate records a candidate-bound GitHub Actions release-authority
-check on that tag commit; the package workflow requires that check, then repeats
-`make ci` before it publishes assets or updates the tap.
+check on the tag commit. The package workflow verifies this check, changes
+only the Current plugin channel metadata and verifies the signatures again
+before it publishes the stable assets and updates the tap.
 
 The package workflow also requires the repository secrets
 `DEVELOPER_ID_APPLICATION_P12_BASE64` and
@@ -557,7 +634,7 @@ Current and stable **packaging** select a GitHub-hosted Apple Silicon Mac. Befor
 
 After a publication failure, rerun the failed jobs in the same Actions run. If the signed Compose archive was uploaded, the retry verifies the checksum, hosted attestation and signature, then uses those bytes. It compiles and signs Compose only if that run has no retained package. A prior run's archive is not a substitute for this run's signed output.
 
-The legacy scheduled controller, stable gate and Current Demo below are separate workflows. Keep them disabled during the hosted migration. Do not register the supervised test Mac to run them. Its only role is to download the agreed candidate and verified dependencies, run the native cases under supervision, and return results for those exact bytes. Do not publish a newly built archive on the strength of results for an earlier archive.
+The stable gate runs on a GitHub-hosted Apple Silicon Mac with Xcode 27.3. For a numbered release, verify the immutable Current package for that exact commit, then run the stable gate. Promotion verifies the Current digest, attestation, signatures, version and dependency pins. It changes only the lane and branch in `build-info.json`, then attests the stable archive. The legacy scheduled controller and Current Demo remain disabled. Do not register the supervised test Mac to run them. Its only role is to download the agreed candidate and verified dependencies, run the native cases under supervision, and return results for those exact bytes. Do not publish a newly built archive on the strength of results for an earlier archive.
 
 The previous unattended setup used this command (historical reference, not part of supervised testing):
 
@@ -663,9 +740,10 @@ content-addressed Current prereleases. Homebrew users without `-current` always
 use the newly promoted stable formula pair; opted-in users continue to use the
 Current pair selected atomically by its two formulae.
 
-Each package note begins with a quality snapshot for its exact commit. Stable and Current releases contain the eleven exact-commit SonarQube metrics and do not query or display release-only CodeQL evidence. The controller emits the applicable metrics as individual static Shields-compatible badges and uploads the same set as one self-contained SVG evidence asset.
-
-Every publication uses a unique static delivery key and Shields' maximum supported five-day cache lifetime, so a successfully verified static badge is not needlessly re-fetched through GitHub's image proxy while the release remains current. The controller asks GitHub to render the exact release Markdown, fetches every resulting GitHub-proxied image, and parses every payload as SVG before publication can continue. A badge-host, GitHub image-proxy, SonarCloud, or GitHub Actions authority-query failure blocks either lane rather than producing an unverified or broken note. Both publish-context resolution and quality-snapshot capture retry transient GitHub `429` and `5xx` responses twelve times; exhaustion fails the package workflow visibly instead of reporting a successful skip and leaving Current stale. The workflow-run gate also retries the short GitHub jobs-API window in which a completed CI run can still expose a null aggregate `Validate` conclusion, and it publishes only after every relevant conclusion is populated and the normal success-or-intentional-skip policy passes.
+Each release records the eleven exact-commit SonarQube measures as a table
+and a self-contained SVG. The controller checks the SVG against the measured
+values before upload. It does not depend on external badge services or an
+image proxy. Live workflow badges in the README track only `main`.
 
 A Current package accepts only an exact-main successful CI run with a passed SonarQube scan and retained per-metric history, whether that CI was triggered by a push or by an explicit full-validation dispatch. It waits within the configured quality-evidence window for the exact analysis and all required metrics to finish indexing. Documentation-only pull requests may skip the runtime lanes before merge, but protected `main` still establishes full runtime and SonarQube authority and publishes a content-addressed Current candidate for that exact repository revision.
 
@@ -921,3 +999,44 @@ with:
 ```sh
 make clean
 ```
+
+## Rehearse a branch handoff
+
+Use a clean checkout for each selected source. Run the local checks before
+freezing. The set records the selected commits, SDK baseline and product
+keys. Checkout paths stay on the Mac. A local binary override is valid for
+development only.
+
+```sh
+stack=Tools/stack/stack
+set_id=$("$stack" freeze --offline)
+"$stack" sync main "$set_id"
+"$stack" promote preview "$set_id"
+"$stack" promote stable "$set_id"
+```
+
+Each command checks remote refs and prints a plan by default. Use
+`--apply` on a single step to advance its refs. The destination branches
+must already exist. Sync checks for local edits and pushes producers before
+Compose. Preview requires a successful main push of `scan.yml` for each
+changed commit. Stable also requires the matching `preview.yml` push.
+A missing workflow or a failed check stops the handoff. These operations
+do not create branches, modify protection or publish a release themselves.
+Use the existing publication process until both channel workflows and
+branch protections are in place.
+
+If a push fails, retry with the same set ID. The command reads the remote
+refs again. It skips confirmed commits and refuses divergent history. Each
+attempt is recorded under
+`~/Library/Caches/container-compose/stack/sets/<id>/<branch>/`.
+
+### Other Container repositories
+
+The family workflows pin the `.github/actions/verified-checks` action to
+a full Compose commit. Each caller lists its own workflow, test steps,
+runner labels and permitted reports. On a push to main the action checks
+the two parents and compares the tested tree with the merge. For jobs
+that check out the PR head directly, the head tree must match instead.
+It reads only the named coverage files. A missing or invalid result
+leaves the corresponding job selected. Run
+`python3 -B -m unittest Tools.ci.test_family_checks` before updating a pin.

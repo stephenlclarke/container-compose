@@ -21,7 +21,7 @@
 import re
 from html import unescape
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 API_DOCS = "https://stephenlclarke.github.io/api/"
@@ -45,6 +45,12 @@ def main() -> None:
         raise SystemExit("Put the project icon at the start of the header.")
     if "alt=\"Platform:" not in badges or "-lightgrey" not in badges or "/badge.svg" not in badges:
         raise SystemExit("Include the platform and workflow badges in the header.")
+
+    for source in re.findall(r'<img[^>]+src="([^"]+)"', badges):
+        url = urlsplit(unescape(source))
+        if url.path.endswith("/badge.svg") or "/github/actions/workflow/status/" in url.path:
+            if parse_qs(url.query, keep_blank_values=True).get("branch") != ["main"]:
+                raise SystemExit("Scope each Actions badge to main.")
 
     body = header["body"]
     headings = re.findall(r"^#+ (.+)$", body, re.MULTILINE)

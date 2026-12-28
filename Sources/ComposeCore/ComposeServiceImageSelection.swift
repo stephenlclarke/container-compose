@@ -14,26 +14,14 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-import ComposeCore
-import Foundation
-
-/// Always launch the fixture, even when CI supplies a prebuilt normalizer.
-struct CancellationFixtureRunner: CommandRunning {
-    let launcher: String
-
-    func run(
-        _: String,
-        _ arguments: [String],
-        workingDirectory: URL?,
-        environment: [String: String]?,
-        io: CommandIO,
-    ) async throws -> CommandResult {
-        try await ProcessRunner().run(
-            launcher,
-            arguments,
-            workingDirectory: workingDirectory,
-            environment: environment,
-            io: io,
-        )
+extension ComposeService {
+    /// Preserve the declared service for labels and config hashes. Only image
+    /// metadata and copy-up use this provider-selected preparation view.
+    func selectingImage(_ selection: ComposeImageSelection?) -> ComposeService {
+        guard let selection else { return self }
+        var selected = self
+        selected.image = selection.reference
+        selected.platform = selection.platform
+        return selected
     }
 }

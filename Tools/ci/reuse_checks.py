@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+##===----------------------------------------------------------------------===##
+## Copyright © 2026 container-compose project authors.
+##
+## Licensed under the Apache License, Version 2.0 (the "License");
+## you may not use this file except in compliance with the License.
+## You may obtain a copy of the License at
+##
+##   https://www.apache.org/licenses/LICENSE-2.0
+##
+## Unless required by applicable law or agreed to in writing, software
+## distributed under the License is distributed on an "AS IS" BASIS,
+## WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+## See the License for the specific language governing permissions and
+## limitations under the License.
+##===----------------------------------------------------------------------===##
+
+"""Reuse checks from trusted GitHub runs for the exact tested Compose tree."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import zipfile
+
+REPO = "stephenlclarke/container-compose"
+OWNER = REPO.split("/")[0]
+SUITES = ("ci", "release")
+FILES = {"stock": {"stock.xml"}, "enhanced": {"coverage.xml", "Tools/compose-normalizer/coverage.out"}}
+LINK = "Link Compose against the published fork libraries"
+RESTORED = "Confirm verified static link"
+MAC = ("Require a GitHub hosted runner", "Check Xcode 27.3")
+STEPS = {
+    "receipt": ("Detect Relevant Changes", "Record the precise checkout used for validation"),
+    "stock": ("Stock Apple Runtime", *MAC, "Build and test the stock runtime", "Retain stock adapter coverage"),
+    "enhanced": ("Enhanced Runtime", *MAC,
+                 "Run coverage gate", "Run built CLI smoke", "Retain enhanced coverage for this run"),
+    "source": ("Source Checks", "Run source checks", "Check README layout"),
+    "markdown": ("Validate", "Validate Markdown", "Check README layout"),
+    "handoff": ("Validate", "Check handoff registry"),
+    "ci": ("Tool Tests (ci)", "Run tool tests"),
+    "release": ("Tool Tests (release)", "Run tool tests"),
+    "style": ("SwiftLint/SwiftFormat", "Run deterministic Swift style checks"),
+}
+
+
+def api(path, *, raw=False):
+    result = subprocess.run(["gh", "api", f"repos/{REPO}/{path}"], capture_output=True,
+                            check=True, timeout=30)
+    return result.stdout if raw else json.loads(result.stdout)
+
+
+def trusted(run, head, tree, event, workflow, *, superseded=False):
+    complete = run["status"] == "completed" and run["conclusion"] in {"success", "failure"}
+    # Concurrency can cancel a previous PR after individual jobs finished.
+    replaced = superseded and event == "pull_request" and (
+        (run["status"] == "completed" and run["conclusion"] == "cancelled")
+        or (run["status"] in {"queued", "in_progress"} and run["conclusion"] is None)
+    )
+    return (
+        run["event"] == event and run["path"] == f".github/workflows/{workflow}.yml"
+        and (complete or replaced)
+        and run["actor"]["login"] == run["triggering_actor"]["login"] == OWNER
+        and run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO
+        and run["head_sha"] == run["head_commit"]["id"] == head
+        and (event == "pull_request" or run["head_commit"]["tree_id"] == tree)
+        and (event == "pull_request" or run["head_branch"] == "main")
+    )
+
+
+def passed(jobs, run, key, *, link_only=False):
+    name, *required = STEPS[key]
+    matches = [j for j in jobs if j["name"] == name]
+    if key in {"markdown", "handoff"}:
+        # Both protections are named Validate. Only the lightweight job
+        # performs these steps. The other job must be skipped.
+        if len(matches) != 2 or sum(j["conclusion"] == "skipped" for j in matches) != 1:
+            return False
+        matches = [j for j in matches if j["conclusion"] != "skipped"]
+    if len(matches) != 1:
+        return False
+    job = matches[0]
+    label = "xcode-27" if key in FILES else "macos-26" if key == "style" else "ubuntu-24.04"
+    successful = {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
+    if link_only:
+        required = (*MAC, "Checkout container-compose")
+    return (
+        job["run_id"] == run["id"] and job["head_sha"] == run["head_sha"]
+        and job["status"] == "completed" and (job["conclusion"] == "success" or (link_only and job["conclusion"] == "failure"))
+        and job["labels"] == [label] and (job.get("runner_name") or "").startswith("GitHub Actions ")
+        and set(required) <= successful
+        and (key != "enhanced" or LINK in successful or RESTORED in successful)
+    )
+
+
+def previous_link(run_id, attempt, head):
+    """Retries use the same immutable workflow and checkout. Only a completed link counts."""
+    if attempt <= 1 or not re.fullmatch("[0-9a-f]{40}", head):
+        return False
+    for number in range(attempt - 1, 0, -1):
+        prefix = f"actions/runs/{run_id}/attempts/{number}"
+        jobs = api(prefix + "/jobs?per_page=100")["jobs"]
+        matches = [job for job in jobs if job["name"] == STEPS["enhanced"][0]]
+        if len(matches) != 1:
+            return False
+        job = matches[0]
+        if (job["run_id"] != run_id or job["run_attempt"] != number or job["head_sha"] != head
+                or job["status"] != "completed" or job["labels"] != ["xcode-27"]):
+            return False
+        steps = {step["name"]: step["conclusion"] for step in job["steps"]}
+        if steps.get(LINK) in (None, "skipped"):
+            continue
+        return (steps[LINK] == "success" and (job.get("runner_name") or "").startswith("GitHub Actions ")
+                and all(steps.get(name) == "success" for name in (*MAC, "Checkout container-compose")))
+    return False
+
+
+def link_checkpoint():
+    verified = False
+    try:
+        if os.environ["GITHUB_REPOSITORY"] == REPO and os.environ["GITHUB_SHA"] == subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], text=True).strip():
+            verified = previous_link(int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                                     os.environ["RUN_HEAD"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        print("::warning::Could not verify the previous link. Linking again.")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print(f"verified={str(verified).lower()}", file=output)
+
+
+def reports(artifact, key, directory):
+    """Read data only. Never extract executables, links or arbitrary paths."""
+    size = artifact["size_in_bytes"]
+    if not 0 < size <= 16_000_000 or artifact["expired"]:
+        return False
+    data = api(f"actions/artifacts/{int(artifact['id'])}/zip", raw=True)
+    if len(data) != size or "sha256:" + hashlib.sha256(data).hexdigest() != artifact["digest"]:
+        return False
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = archive.namelist()
+        if set(names) != FILES[key] or len(names) != len(set(names)):
+            return False
+        if any(not 0 < entry.file_size <= 64_000_000 for entry in archive.infolist()):
+            return False
+        payload = {name: archive.read(name) for name in names}
+    for name, body in payload.items():
+        path = directory / key / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    return True
+
+
+def retained_profile(jobs, key):
+    """Only a completed verifier can pass a verified report on to the next merge."""
+    profile = [job for job in jobs if job["name"] == STEPS[key][0]]
+    if len(profile) != 1 or profile[0]["conclusion"] != "skipped":
+        return False
+    # inspect_run has already validated the unique classifier and its runner.
+    classifier = next(job for job in jobs if job["name"] == STEPS["receipt"][0])
+    required = {"Verify successful checks for the tested tree",
+                f"Retain verified {key} coverage for this run"}
+    return required <= {s["name"] for s in classifier["steps"] if s["conclusion"] == "success"}
+
+
+def retained_suite(jobs, key):
+    """A verified matrix entry is omitted, never substituted for a failed job."""
+    if any(job["name"] == STEPS[key][0] for job in jobs):
+        return False
+    classifier = next(job for job in jobs if job["name"] == STEPS["receipt"][0])
+    required = {"Verify successful checks for the tested tree", f"Confirm verified {key} tool tests"}
+    return required <= {s["name"] for s in classifier["steps"] if s["conclusion"] == "success"}
+
+
+def inspect_run(run, tree, parents, directory, wanted, *, jobs=None):
+    prefix = f"actions/runs/{int(run['id'])}"
+    if jobs is None:
+        jobs = api(prefix + "/jobs?filter=latest&per_page=100")["jobs"]
+    if not passed(jobs, run, "receipt"):
+        return set()
+    eligible = {key for key in wanted - {"link"} if passed(jobs, run, key)}
+    if "link" in wanted and passed(jobs, run, "enhanced", link_only=True):
+        eligible.add("link")
+    eligible.update(key for key in wanted & FILES.keys() if retained_profile(jobs, key))
+    eligible.update(key for key in SUITES if key in wanted and retained_suite(jobs, key))
+    if not eligible:
+        return set()
+    artifacts = api(prefix + "/artifacts?per_page=100")["artifacts"]
+    # The PR run head is the branch tip. Actions tests a synthetic merge.
+    # A job-independent receipt binds those jobs to its actual checkout.
+    receipt = [a for a in artifacts if not a["expired"] and re.fullmatch(
+        rf"tested-{tree}-[0-9a-f]{{40}}", a["name"])]
+    if len(receipt) != 1 or receipt[0]["workflow_run"]["id"] != run["id"]:
+        return set()
+    tested = receipt[0]["name"].split("-")[-1]
+    if run["event"] == "pull_request":
+        commit = api(f"git/commits/{tested}")
+        if commit["tree"]["sha"] != tree or [p["sha"] for p in commit["parents"]] != parents:
+            return set()
+    elif tested != run["head_sha"]:
+        return set()
+    accepted = eligible - FILES.keys()
+    for key in eligible & FILES.keys():
+        candidates = [a for a in artifacts if a["name"] == f"{key}-coverage-{tested}"
+                      and a["workflow_run"]["id"] == run["id"] and not a["expired"]]
+        try:
+            if len(candidates) == 1 and reports(candidates[0], key, directory):
+                accepted.add(key)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+            print(f"::warning::Could not recover {key} coverage. Running that profile again.")
+    return accepted
+
+
+def unchanged_runtime(base, sha):
+    """Allow only controller edits that neither runtime reads. Unknown paths invalidate both."""
+    changed = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--name-only", "-z", base, sha, "--"], timeout=20
+    ).split(b"\0")
+    return all(not path or path.startswith((b"Tools/release/test_", b"Tools/ci/test_",
+                                           b"Tools/coverage/test_", b"docs/guides/"))
+               or path in {b"Tools/release/stable-release-preflight.py",
+                           b"Tools/release/unattended-release-request.py",
+                           b"Tools/release/verify-current-release-readiness.py",
+                           b".github/workflows/scheduled-stable-release.yml"}
+               for path in changed)
+
+
+def prior_pr(payload, parents, directory):
+    """Consider only a direct update to the same owner PR and unchanged base."""
+    old = payload.get("before", "")
+    if (payload.get("action") != "synchronize" or len(parents) != 2
+            or not re.fullmatch("[0-9a-f]{40}", old) or payload.get("after") != parents[1]):
+        return {}
+    base, head = parents
+    pr = payload["pull_request"]
+    if (pr["head"]["repo"]["full_name"] != REPO or pr["base"]["sha"] != base
+            or pr["head"]["sha"] != head or pr["base"]["ref"] != "main"):
+        return {}
+    if subprocess.check_output(["git", "show", "-s", "--format=%P", head], text=True).strip() != old:
+        return {}
+    paths = set(subprocess.check_output(
+        ["git", "diff", "--no-renames", "--name-only", "-z", old, head, "--"], timeout=20
+    ).split(b"\0")) - {b""}
+    # Only the CI suite reads the verifier and its tests. Compose does not
+    # consume the family action. Source checks always validate licence headers.
+    verifier = {b"Tools/ci/reuse_checks.py", b"Tools/ci/test_reuse_checks.py"}
+    # Permit the initial addition of confirmation steps only. Any other
+    # workflow edit invalidates the jobs, including changes to the matrix.
+    workflow = b".github/workflows/ci.yml"
+    changed = paths - {workflow}
+    if workflow in paths:
+        previous, current = (subprocess.check_output(["git", "show", f"{rev}:{workflow.decode()}"])
+                             for rev in (old, head))
+        marker = b"      - name: Record the precise checkout used for validation"
+        confirmations = b"".join(
+            (f"      - name: Confirm verified {key} tool tests\n"
+             f"        if: steps.previous.outputs.{key} == 'true'\n"
+             f"""        run: echo 'Verified {key} tool tests.' >> "$GITHUB_STEP_SUMMARY"\n\n""").encode()
+            for key in SUITES)
+        if previous.count(marker) != 1 or current != previous.replace(marker, confirmations + marker):
+            return {}
+    if changed - verifier - {b".github/actions/verified-checks/action.yml", b"docs/guides/BUILD.md"}:
+        return {}
+    wanted = {"stock", "enhanced", "link", "release"}
+    if not changed & verifier and workflow not in paths:
+        wanted.add("ci")
+    tree = subprocess.check_output(["git", "rev-parse", f"{old}^{{tree}}"], text=True).strip()
+    path = f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={old}&per_page=1"
+    runs = api(path)["workflow_runs"]
+    if not runs or not trusted(runs[0], old, tree, "pull_request", "ci", superseded=True):
+        return {}
+    run = runs[0]
+    if run["head_branch"] != pr["head"]["ref"] or [p["number"] for p in run["pull_requests"]] != [pr["number"]]:
+        return {}
+    keys = inspect_run(run, tree, [base, old], directory, wanted)
+    return {key: run["id"] for key in keys}
+
+
+def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=False):
+    if workflow == "quality":
+        wanted = {"style"}
+    elif workflow == "lightweight":
+        workflow, wanted = "ci", {"markdown", "handoff"}
+    else:
+        wanted = {"source", "ci", "release", "enhanced", "stock", "link"}
+    candidates = []
+    # A squash loses the PR parent. Reconstruct it only for an unambiguous
+    # GitHub merge. The checkout receipt must still prove both parents.
+    if not is_pr and len(parents) == 1 and (tag or parents[0] == base):
+        heads = [pr["head"]["sha"] for pr in api(f"commits/{sha}/pulls")
+                 if pr["merged_at"] and pr["merge_commit_sha"] == sha
+                 and pr["base"]["ref"] == "main" and pr["base"]["sha"] == parents[0]
+                 and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"] == REPO
+                 and pr["user"]["login"] == OWNER]
+        if len(heads) == 1 and re.fullmatch("[0-9a-f]{40}", heads[0]):
+            parents = [parents[0], heads[0]]
+    if tag:
+        candidates.append(("push", sha))
+    if not is_pr and len(parents) == 2 and (tag or base is None or parents[0] == base):
+        candidates.append(("pull_request", parents[1]))
+    selected = {}
+    event_file = os.getenv("GITHUB_EVENT_PATH")
+    if is_pr and not tag and "release" in wanted and event_file and parents and parents[0] == base:
+        selected = prior_pr(json.loads(Path(event_file).read_text()), parents, directory)
+        wanted.difference_update(selected)
+    for event, head in candidates:
+        if not wanted:
+            break
+        path = f"actions/workflows/{workflow}.yml/runs?event={event}&head_sha={head}&per_page=5"
+        runs = [run for run in api(path)["workflow_runs"]
+                if event != "push" or run["head_branch"] == "main"]
+        # Do not look past a newer failure, cancellation or pending rerun.
+        if not runs:
+            continue
+        if not trusted(runs[0], head, tree, event, workflow):
+            return selected
+        run = runs[0]
+        # Never substitute older evidence for a job with a known failure.
+        jobs = None
+        if run["conclusion"] == "failure":
+            jobs = api(f"actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100")["jobs"]
+            wanted.difference_update({key for key in wanted if any(
+                key != "link" and job["name"] == STEPS[key][0] and job["conclusion"] not in {"success", "skipped"}
+                for job in jobs)})
+        for key in inspect_run(run, tree, parents, directory, wanted, jobs=jobs):
+            selected[key] = run["id"]
+            wanted.remove(key)
+    # A controller-only PR can use the previous protected main reports.
+    # This is deliberately limited to the direct base, never a branch name.
+    profiles = wanted & FILES.keys()
+    if profiles and base and parents and parents[0] == base and re.fullmatch("[0-9a-f]{40}", base) and not tag and unchanged_runtime(base, sha):
+        base_tree = subprocess.check_output(["git", "rev-parse", f"{base}^{{tree}}"], text=True).strip()
+        path = f"actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={base}&per_page=1"
+        runs = api(path)["workflow_runs"]
+        if runs and trusted(runs[0], base, base_tree, "push", "ci"):
+            for key in inspect_run(runs[0], base_tree, [], directory, profiles):
+                selected[key] = runs[0]["id"]
+    if "enhanced" in selected:
+        selected.pop("link", None)
+    return selected
+
+
+def main():
+    workflow = sys.argv[1]
+    if workflow == "link":
+        link_checkpoint()
+        return
+    if workflow not in {"quality", "ci"}:
+        raise ValueError("Unsupported workflow")
+    if workflow == "ci" and os.getenv("HEAVY") == "false":
+        workflow = "lightweight"
+    sha = os.environ["GITHUB_SHA"]
+    rev = subprocess.check_output(["git", "show", "-s", "--format=%H %T %P", "HEAD"], text=True)
+    checkout, tree, *parents = rev.split()
+    if checkout != sha:
+        raise ValueError("Wrong checkout")
+    tag = os.environ["GITHUB_REF_TYPE"] == "tag"
+    selected = {}
+    event = os.environ["GITHUB_EVENT_NAME"]
+    is_pr = event == "pull_request" and os.getenv("GITHUB_BASE_REF") == "main"
+    push = event == "push" and (tag or os.environ["GITHUB_REF"] == "refs/heads/main")
+    if os.environ["GITHUB_REPOSITORY"] == REPO and (push or is_pr):
+        try:
+            selected = select(workflow, sha, tree, parents, Path(os.environ["RUNNER_TEMP"]) / "verified", tag,
+                              base=os.getenv("BASE_SHA"), is_pr=is_pr)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
+            print(f"::warning::Could not verify prior results ({type(error).__name__}). Running checks.")
+    matrix = [{"suite": key, "target": f"{key}-tools-test"} for key in SUITES if key not in selected]
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print(f"tree={tree}", file=output)
+        for key in sorted((STEPS.keys() - {"receipt"}) | {"link"}):
+            print(f"{key}={str(key in selected).lower()}", file=output)
+        print(f"matrix={json.dumps({'include': matrix})}", file=output)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+        for key, run_id in sorted(selected.items()):
+            print(f"- Reused {key} for `{tree}` from [run {run_id}](https://github.com/{REPO}/actions/runs/{run_id}).", file=summary)
+
+
+if __name__ == "__main__":
+    main()

@@ -18,14 +18,9 @@
 name: README layout
 
 on:
+  # Main and its PRs run this check inside CI.
   pull_request:
-    paths:
-      - 'README.md'
-      - 'docs/**'
-      - '.github/scripts/check-readme.py'
-      - '.github/workflows/readme-layout.yml'
-  push:
-    branches: [main]
+    branches-ignore: [main]
     paths:
       - 'README.md'
       - 'docs/**'

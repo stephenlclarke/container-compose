@@ -240,7 +240,7 @@ class RecoverableStackBuildPolicyTests(unittest.TestCase):
                 if result != "success":
                     self.assertIn("Stock Apple Runtime concluded " + result, completed.stderr)
 
-    def test_main_changes_run_runtime_until_equivalent_evidence_is_implemented(self) -> None:
+    def test_only_heavy_main_changes_request_runtime_coverage(self) -> None:
         runtime_validation = CI_WORKFLOW.split("  validate_runtime:", 1)[1].split(
             "  prebuilt_binaries:", 1
         )[0]
@@ -248,8 +248,11 @@ class RecoverableStackBuildPolicyTests(unittest.TestCase):
             "  validate:", 1
         )[0]
 
-        self.assertIn("|| github.ref == 'refs/heads/main'", runtime_validation)
-        self.assertIn("|| github.ref == 'refs/heads/main'", canonical_main)
+        heavy_main = "github.ref == 'refs/heads/main' && needs.changes.outputs.heavy == 'true'"
+        self.assertIn(heavy_main, runtime_validation)
+        self.assertIn(heavy_main, canonical_main)
+        stock = CI_WORKFLOW.split("  stock_runtime:", 1)[1].split("    runs-on:", 1)[0]
+        self.assertNotIn("github.ref == 'refs/heads/main'", stock)
 
     def test_stable_gate_uses_candidate_keyed_checkpoint_state(self) -> None:
         self.assertIn("RELEASE_BUILD_STATE_ROOT", STABLE_RELEASE_WORKFLOW)
@@ -268,7 +271,7 @@ class RecoverableStackBuildPolicyTests(unittest.TestCase):
             "make -C release-tools release-gate-hosted", STABLE_RELEASE_WORKFLOW
         )
         self.assertIn(
-            'HAWKEYE="${GITHUB_WORKSPACE}/container-compose/.local/bin/hawkeye"',
+            'RELEASE_GUEST_SHA256: ${{ needs.resolve-candidate.outputs.init_image_sha256 }}',
             STABLE_RELEASE_WORKFLOW,
         )
         self.assertNotIn("nextflow", STABLE_RELEASE_WORKFLOW.lower())

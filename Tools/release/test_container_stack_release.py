@@ -2486,7 +2486,7 @@ github_cli() {{
         self.assertIn("name: Fail-Fast Release Configuration", workflow)
         self.assertIn("name: Checkout immutable release control tools", fail_fast)
         self.assertIn("ref: ${{ github.sha }}", fail_fast)
-        self.assertIn("name: Require Current host and builder pins to match fork mains", fail_fast)
+        self.assertIn("name: Verify Current host and published builder pins", fail_fast)
         self.assertIn("name: Require exact Current VM-init authority", fail_fast)
         self.assertIn("name: Require the pinned Container runtime release", fail_fast)
         self.assertIn("--check-metadata Package.resolved", fail_fast)
@@ -2520,7 +2520,7 @@ github_cli() {{
             fail_fast,
         )
         self.assertLess(
-            fail_fast.index("name: Require Current host and builder pins to match fork mains"),
+            fail_fast.index("name: Verify Current host and published builder pins"),
             fail_fast.index("name: Require a writable Homebrew promotion token"),
         )
         self.assertIn(
@@ -2544,6 +2544,9 @@ github_cli() {{
             freshness,
         )
         self.assertIn('authority="refs/tags/guest-runtime-$pinned_ref"', freshness)
+        self.assertIn('.image == $pin.image', fail_fast)
+        self.assertIn('git/ref/tags/builder-$image', fail_fast)
+        self.assertEqual(workflow.count('authority="refs/tags/builder-$image"'), 2)
         self.assertIn('ls-remote --refs "https://github.com/${repository}.git" "$authority"', freshness)
         self.assertIn("Skipping stale Current stack", freshness)
         self.assertIn("publish=false", freshness)
@@ -4417,8 +4420,8 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn("overwrite: true", ci)
         scan_scope = "github.ref == 'refs/heads/main' || github.ref_type == 'tag'"
         self.assertEqual(ci[ci.index("- name: Cache SonarQube packages"):].count(scan_scope), 8)
-        for step in ("Retain enhanced coverage for this run", "Download enhanced coverage"):
-            self.assertIn(f"- name: {step}\n        if: {scan_scope}", ci)
+        self.assertIn("- name: Retain enhanced coverage for this run\n        uses: actions/upload-artifact@", ci)
+        self.assertIn(f"- name: Download enhanced coverage\n        if: {scan_scope}", ci)
         self.assertIn("      - enhanced_runtime\n      - stock_runtime", runtime_job)
         self.assertLess(ci.index("merge-runtime-coverage.py"), ci.index("- name: Retain canonical Sonar inputs"))
         self.assertLess(ci.index("- name: Retain canonical Sonar inputs"), ci.index("- name: SonarQube scan"))
@@ -4787,8 +4790,15 @@ formula_digest="sha256:${DIGEST}"
         self.assertEqual(workflow.count("--timestamp"), 2)
         self.assertEqual(
             signing_steps.count("verify-developer-id-archive.sh"),
-            2,
+            3,
         )
+        promotion = signing_steps.split("- name: Promote signed Current binaries", 1)[1]
+        self.assertIn("needs.resolve-publish-context.outputs.ref_type == 'tag'", promotion)
+        self.assertIn('gh attestation verify "$archive"', promotion)
+        self.assertIn('--source-digest "$PUBLISH_SHA" --deny-self-hosted-runners', promotion)
+        self.assertLess(promotion.index('verify-developer-id-archive.sh'), promotion.index('promote-current-plugin.py'))
+        self.assertIn("needs.resolve-publish-context.outputs.ref_type == 'branch'", certificate_step)
+        self.assertNotIn("make package-release", promotion)
         self.assertIn("if: always()", signing_steps)
         self.assertIn("security delete-keychain", signing_steps)
         self.assertIn("CODESIGN_OPTS ?= --force --sign - --timestamp=none", makefile)
@@ -5800,9 +5810,11 @@ formula_digest="sha256:${DIGEST}"
     ) -> None:
         workflow = STABLE_GATE_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn(
-            "runs-on: [self-hosted, macOS, ARM64, container-compose-release]",
+            "runs-on: xcode-27",
             workflow,
         )
+        self.assertIn('[[ "$RUNNER_ENVIRONMENT" == github-hosted', workflow)
+        self.assertNotIn("self-hosted", workflow)
         self.assertIn("stable tag %s is not GitHub-verified", workflow)
         self.assertIn(
             "stable release control must run from the exact current main revision",
@@ -5862,11 +5874,10 @@ formula_digest="sha256:${DIGEST}"
             workflow,
         )
         self.assertIn("git -C homebrew-tap rev-parse HEAD", workflow)
-        self.assertIn("Provision checksum-pinned repository tools", workflow)
+        self.assertIn("Verify hosted stable toolchain", workflow)
         self.assertNotIn("Select supported Bash 5 runtime", workflow)
         self.assertNotIn("brew install bash", workflow)
         self.assertIn("working-directory: container-compose", workflow)
-        self.assertIn("./scripts/install-hawkeye.sh", workflow)
         self.assertIn("name: Run Hosted Release Gate", workflow)
         self.assertIn("Checkout immutable stable-gate tools", workflow)
         self.assertIn("path: release-tools", workflow)
@@ -5916,10 +5927,14 @@ formula_digest="sha256:${DIGEST}"
             workflow.index("Checkout immutable Homebrew tap snapshot"),
             workflow.index("Run recoverable hosted release graph"),
         )
-        self.assertLess(
-            workflow.index("Provision checksum-pinned repository tools"),
-            workflow.index("Run recoverable hosted release graph"),
-        )
+        self.assertIn("RELEASE_CANDIDATE_SHA:", workflow)
+        self.assertIn("RELEASE_GUEST_SHA256:", workflow)
+        self.assertNotIn("install-hawkeye.sh", workflow)
+        hosted = (ROOT / "Makefile").read_text().split(
+            "\ncontainer-stack-hosted-release-validation:", 1
+        )[1].split("\n\n", 1)[0]
+        self.assertIn("verify-published-stack.sh", hosted)
+        self.assertNotIn("run-stack-release-validation.sh", hosted)
 
     def test_build_uses_the_system_bash_without_a_bootstrap_runtime(self) -> None:
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")

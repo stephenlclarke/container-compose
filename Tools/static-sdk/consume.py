@@ -211,15 +211,18 @@ def install(product, output):
             pointer.replace(alias)
 
 
-def build(args, lock):
+def build(args, lock, layers=None):
     cache = args.cache.resolve()
     cache.mkdir(parents=True, exist_ok=True)
     with (cache / "lock").open("a") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
-        layers = {name: restore(name, lock["layers"][name], cache) for name in LAYERS}
+        if layers is None:
+            layers = {name: restore(name, lock["layers"][name], cache) for name in LAYERS}
     # A changed library must always force a new link, even if SwiftPM cannot
     # track files supplied as linker flags. Ordinary source edits stay incremental.
     key = fingerprint([str(ROOT), str(cache), lock["layers"], sha(HERE / "Package.swift")])
+    if any(layers[name] != cache / entry["sha256"] for name, entry in lock["layers"].items()):
+        key = fingerprint([key, {name: [str(path), inventory(path)] for name, path in layers.items()}])
     workspace = args.scratch.resolve() / key[:32] / args.configuration
     sdk = workspace / "sdk"
     sdk.mkdir(parents=True, exist_ok=True)

@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/stephenlclarke/container.git",
       "state" : {
-        "revision" : "b0c0c4019c185d283ebd6e71d077611987955001"
+        "revision" : "531781589f098f5cab85882ab8b58e7afcdf3a26"
       }
     },
     {
@@ -31,7 +31,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/stephenlclarke/containerization.git",
       "state" : {
-        "revision" : "cc3d221dd997632130d3de5f2531d23f855d7ad3"
+        "revision" : "47e43a65a869e4c125d290f68db6213b6c01b54d"
       }
     },
     {

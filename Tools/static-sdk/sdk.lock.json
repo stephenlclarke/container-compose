@@ -9,20 +9,20 @@
     "sdk": "b57cfc491bdb4fd38c1c044fa558b2578fb560d630219a82f76b9b181f45789c",
     "architecture": "arm64"
   },
-  "manifest": "f74ddb486ead33afcd8293c8ab8768ba092507042c49800f7b53a282d866e970",
-  "resolved": "0580bc39d69c813e15faacc3f17f2690a1774a57eeca49dd77cbb6d3ac9f1bb2",
+  "manifest": "b2d008c9f9e3843e819961ba0fdfa2dacf900d9307c62b79dd854c068220460e",
+  "resolved": "4d39ae90e88d06d9fbbb03b9089e3cd4e2448cba85b6a4d66e6b0c41f2f2cbed",
   "layers": {
     "container": {
-      "tag": "compose-sdk-container-9562e7d71e25c0e9bfbf",
-      "sha256": "9562e7d71e25c0e9bfbf6a691b21ff2ba5c7fc8d5ef6acf1915ab65d5c0f7d6a",
-      "inventory": "fac299528054b64de1398bb040bf6fd5e55655f3713cf6b014bfe6523330774f",
-      "target": "b0c0c4019c185d283ebd6e71d077611987955001"
+      "tag": "compose-sdk-container-77bae542e404ad2196ab",
+      "sha256": "77bae542e404ad2196ab3f58ef154ebfaa91bd0945fee6dd98374d8dc06f0c1a",
+      "inventory": "a7feb8dc54a1d23e9f1f335616eefd5eafc655c0aec86eb792381c4dc08e32a2",
+      "target": "531781589f098f5cab85882ab8b58e7afcdf3a26"
     },
     "containerization": {
-      "tag": "compose-sdk-containerization-4e24e6308850deef9fab",
-      "sha256": "4e24e6308850deef9fab22d5193cb687da9ee143ecdc989b68247b364adad414",
-      "inventory": "47dccf91708ee260d69176af23e1c59527a4f9bf7ece94c9eb4f9c0d6c127e3e",
-      "target": "cc3d221dd997632130d3de5f2531d23f855d7ad3"
+      "tag": "compose-sdk-containerization-d616ef87652e86864767",
+      "sha256": "d616ef87652e86864767805d647bf2c96f2cdce60967a5a3f7da9079b230aa02",
+      "inventory": "3a4a345982de1225464a5b58a21d235407f744346d90b2d2755c2f00daadf4f0",
+      "target": "47e43a65a869e4c125d290f68db6213b6c01b54d"
     },
     "container-engine-api": {
       "tag": "compose-sdk-container-engine-api-67b2128f1c846eb72bb8",
@@ -38,8 +38,8 @@
     }
   },
   "inputs": {
-    "container": "cbbd4703cfdbe7fdddc2511a1b3c3b009acd445e6c89ccfee3074b2495fa0543",
-    "containerization": "5403e5ffbf672bc174736bde9e1b5a1ccb420186565840f415728162a566be92",
+    "container": "80320acaf562e10c7bc08e64e58c5f0bde1ffab2f019f4ea8670a579e3d51bc0",
+    "containerization": "e4c91255368aa53c4d9c2f619429e5f612d8776c7ac9c8b1848016007315e312",
     "container-engine-api": "f956a6d60ebeef9c8e438f8c0ad2cf4d7d904c3afcf3928801019a117d76ca62",
     "swift-dependencies": "43703ab8bb1663aa4ef39f6b7632919fdab1e788b4819d4c8770a453b15a6227"
   }
