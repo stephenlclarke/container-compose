@@ -238,6 +238,7 @@ def controller_checks(paths):
     allowed = {b"Tools/release/stable-release-preflight.py",
                b"Tools/release/unattended-release-request.py",
                b"Tools/release/verify-current-release-readiness.py",
+               b".github/workflows/prebuilt-binaries.yml",
                b".github/workflows/scheduled-stable-release.yml"}
     if any(path not in allowed and not path.startswith((b"Tools/release/test_", b"Tools/ci/test_",
                                                        b"Tools/coverage/test_", b"docs/guides/"))

@@ -503,6 +503,13 @@ For that same tested tree, main checks the live release, digest, tag and
 dependency locks. Without a valid PR receipt it downloads and verifies the
 archive itself. Publication fetches the actual bytes for the distribution.
 
+After changes confined to the listed CI controls, automatic publication
+keeps the existing Current tag if the immutable downloads, successful
+package run and both tap formulae agree. Changes to the publication
+workflow must also leave preflight and all subsequent jobs unchanged.
+An explicit package dispatch still targets the exact requested commit.
+Stable promotion always requires Current for that exact commit.
+
 A change to the workflow, source, lock files or pinned toolchain changes
 the tree. For edits limited to listed controller tests, release automation
 and guide text, CI can reuse the direct main base's runtime reports.

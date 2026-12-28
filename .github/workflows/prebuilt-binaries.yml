@@ -67,7 +67,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     outputs:
-      publish: ${{ steps.publish.outputs.publish }}
+      publish: ${{ steps.keep.outputs.tag && 'false' || steps.publish.outputs.publish }}
       ref_type: ${{ steps.publish.outputs.ref_type }}
       ref_name: ${{ steps.publish.outputs.ref_name }}
       checkout_ref: ${{ steps.publish.outputs.checkout_ref }}
@@ -584,6 +584,27 @@ jobs:
             printf 'sha=%s\n' "${sha}"
             printf 'repair_tap=%s\n' "${repair_tap}"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Read the Current verifier from the trusted main commit
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && steps.publish.outputs.publish == 'true' && steps.publish.outputs.sha == github.sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: Tools/release/verify-current-release-readiness.py
+
+      - name: Keep a verified Current package after CI-only changes
+        id: keep
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && steps.publish.outputs.publish == 'true' && steps.publish.outputs.sha == github.sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(python3 -I Tools/release/verify-current-release-readiness.py --reuse-current --repository "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA")"
+          if [[ "$tag" =~ ^current-[0-9a-f]{40}$ ]]; then
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "Kept $tag. Only validation controls changed." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   release-preflight:
     name: Fail-Fast Release Configuration
