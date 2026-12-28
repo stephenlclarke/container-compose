@@ -61,10 +61,12 @@ def main() -> None:
         raise SystemExit(
             "runtime formula must be one of: container, container-current"
         )
-    if args.formula.exists():
-        text = args.formula.read_text(encoding="utf-8")
-    elif args.template is not None:
+    # An existing tap file is generated output and can still contain an
+    # older release's resources. Only edit it in place in template-free mode.
+    if args.template is not None:
         text = args.template.read_text(encoding="utf-8")
+    elif args.formula.exists():
+        text = args.formula.read_text(encoding="utf-8")
     else:
         raise SystemExit(f"formula does not exist and no template was supplied: {args.formula}")
 

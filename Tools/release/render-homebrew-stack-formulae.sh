@@ -37,7 +37,6 @@ REQUIRED_VARIABLES=(
   CONTAINER_FORMULA
   CONTAINER_FORMULA_CLASS
   CONTAINER_COMPOSE_FORMULA
-  COMPOSE_SOURCE_DIR
   CONTAINER_SOURCE_DIR
   TAP_DIR
 )
@@ -73,11 +72,11 @@ require_release_inputs() {
       ;;
   esac
 
-  if [[ ! -f "${COMPOSE_SOURCE_DIR}/Tools/release/update-homebrew-formula.py" ]]; then
-    error "Compose formula updater is missing: ${COMPOSE_SOURCE_DIR}/Tools/release/update-homebrew-formula.py"
+  if [[ ! -f "${RELEASE_TOOL_DIR}/update-homebrew-formula.py" ]]; then
+    error "Compose formula updater is missing: ${RELEASE_TOOL_DIR}/update-homebrew-formula.py"
   fi
   # A corrected install recipe can promote an already signed candidate.
-  # Use the pinned control checkout for the recipe and the tag for package metadata.
+  # Keep the updater and its recipe on the same pinned control revision.
   if [[ ! -f "${RELEASE_TOOL_DIR}/container-compose.rb.in" ]]; then
     error "Compose formula template is missing: ${RELEASE_TOOL_DIR}/container-compose.rb.in"
   fi
@@ -238,7 +237,7 @@ main() {
     set -- --omit-version
   fi
 
-  python3 "${COMPOSE_SOURCE_DIR}/Tools/release/update-homebrew-formula.py" \
+  python3 "${RELEASE_TOOL_DIR}/update-homebrew-formula.py" \
     --formula "${TAP_DIR}/Formula/${FORMULA}" \
     --template "${RELEASE_TOOL_DIR}/container-compose.rb.in" \
     --formula-class "${FORMULA_CLASS}" \
