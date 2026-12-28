@@ -63,7 +63,7 @@ jobs:
       matrix: ${{ steps.previous.outputs.matrix }}
       heavy: ${{ steps.filter.outputs.heavy }}
       tools: ${{ steps.filter.outputs.tools }}
-      runtime: ${{ steps.filter.outputs.runtime }}
+      runtime: ${{ steps.previous.outputs.sonar == 'true' && 'false' || steps.filter.outputs.runtime }}
       handoff: ${{ steps.filter.outputs.handoff }}
     steps:
       - name: Checkout change classifier
@@ -506,6 +506,8 @@ jobs:
           set -euo pipefail
           {
             swift --version 2>&1
+            xcodebuild -version
+            git -C container-compose rev-parse HEAD:Sources HEAD:Tests
             printf 'container_ref=%s\n' "${{ steps.container-ref.outputs.ref }}"
             printf 'containerization_ref=%s\n' "${{ steps.stack-refs.outputs.containerization_ref }}"
             shasum -a 256 container-compose/Package.swift container-compose/Package.resolved
@@ -516,16 +518,21 @@ jobs:
             fi
           } | shasum -a 256 | awk '{ printf "fingerprint=%s\n", $1 }' >> "$GITHUB_OUTPUT"
 
+      - name: Cache SwiftPM downloads independently
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-${{ runner.arch }}-swiftpm-downloads-${{ hashFiles('container-compose/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-swiftpm-downloads-
+
       - name: Cache SwiftPM build artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             container-compose/.build
             container-compose/.swiftpm
-            ~/Library/Caches/org.swift.swiftpm
-          key: ${{ runner.os }}-${{ runner.arch }}-macos26-swiftpm-v2-${{ steps.swiftpm-cache.outputs.fingerprint }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-macos26-swiftpm-v2-
+          key: ${{ runner.os }}-${{ runner.arch }}-macos26-swiftpm-v3-${{ steps.swiftpm-cache.outputs.fingerprint }}
 
       - name: Use checked-out container dependency
         run: Tools/ci/use-stack-container.sh ../container
@@ -555,7 +562,9 @@ jobs:
 
       - name: Run coverage gate
         timeout-minutes: 45
-        run: make coverage-check
+        run: |
+          make coverage-check
+          python3 Tools/coverage/validate_runtime_report.py enhanced coverage.xml
         working-directory: container-compose
         env:
           HAWKEYE_AUTO_INSTALL: "1"
@@ -592,7 +601,7 @@ jobs:
       (needs.stock_runtime.result == 'success' || (needs.stock_runtime.result == 'skipped' && needs.changes.outputs.stock == 'true')) &&
       (needs.enhanced_runtime.result == 'success' || (needs.enhanced_runtime.result == 'skipped' && needs.changes.outputs.enhanced == 'true'))
     # Keep both compilers parallel. A scanner retry needs only the reports.
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && 'macos-26' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 250
     steps:
       - name: Checkout container-compose
@@ -717,25 +726,14 @@ jobs:
           SONAR_SCANNER_GPG_FINGERPRINT: 679F1EE92B19609DE816FDE81DB198F93525EC1A
           SONAR_SCANNER_VERSION: 8.1.0.6389
         run: |
-          case "$(uname -m)" in
-            arm64)
-              scanner_flavor="macosx-aarch64"
-              ;;
-            x86_64)
-              scanner_flavor="macosx-x64"
-              ;;
-            *)
-              printf 'Unsupported macOS architecture: %s\n' "$(uname -m)" >&2
-              exit 1
-              ;;
-          esac
-
+          test "$RUNNER_ARCH" = X64
+          scanner_flavor="linux-x64"
           scanner_name="sonar-scanner-cli-${SONAR_SCANNER_VERSION}-${scanner_flavor}"
           scanner_url="https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/${scanner_name}.zip"
           scanner_zip="${RUNNER_TEMP}/${scanner_name}.zip"
           scanner_signature="${scanner_zip}.asc"
           scanner_root="${RUNNER_TEMP}/sonar-scanner-cli"
-          gpg_home="$(mktemp -d /private/tmp/container-compose-sonar-gpg.XXXXXX)"
+          gpg_home="$(mktemp -d /tmp/container-compose-sonar-gpg.XXXXXX)"
 
           rm -rf "$scanner_root"
           mkdir -p "$scanner_root"

@@ -20,6 +20,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -60,6 +61,7 @@ class FamilyEvidence(unittest.TestCase):
 
     def request(self, path, raw=False):
         return {
+            f"commits/{SHA}/pulls": getattr(self, "pulls", []),
             f"git/commits/{SHA}": self.merge,
             f"git/commits/{TESTED}": self.tested,
             f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={HEAD}&per_page=1": dict(workflow_runs=[self.run]),
@@ -71,6 +73,57 @@ class FamilyEvidence(unittest.TestCase):
     def check(self):
         with patch.object(family, "request", self.request):
             return family.recover(REPO, "ci.yml", self.spec, SHA, BASE, self.dest)
+
+    def test_container_download_requires_both_steps_on_the_tested_merge(self):
+        workflow = "container-runtime-admission.yml"
+        text = (PATH.parents[2] / "workflows" / workflow).read_text()
+        spec = json.loads(text.split("spec: >-", 1)[1].split("      - name:", 1)[0])
+        self.assertEqual(spec["workflow"], workflow)
+        self.assertIn("if: steps.verified.outputs.test != 'true'", text)
+        self.assertIn("--check-metadata Package.resolved", text)
+        repo = family.OWNER + "/" + spec["repo"]
+        self.run.update(repository=dict(full_name=repo), head_repository=dict(full_name=repo),
+                        path=".github/workflows/" + workflow)
+        self.artifact["name"] = spec["prefix"] + TESTED
+        steps = spec["checks"]["test"]["steps"]
+        self.assertEqual(len(steps), 2)
+        for step in steps:
+            self.assertIn("- name: " + step, text)
+        job = dict(self.jobs[0], name="download", labels=["ubuntu-24.04"],
+                   steps=[dict(name=step, conclusion="success") for step in steps])
+        self.jobs = [job]
+        def recover():
+            with patch.object(family, "request", lambda path: self.request(path.replace(workflow, "ci.yml"))):
+                return family.recover(repo, workflow, spec, SHA, BASE, self.dest)
+        self.assertEqual(recover(), {"test": 10})
+        for step in job["steps"]:
+            step["conclusion"] = "skipped"
+            self.assertFalse(recover())
+            step["conclusion"] = "success"
+        self.run["pull_requests"] = [dict(number=3)]
+        payload = dict(action="synchronize", before=HEAD, after=SHA, pull_request=dict(
+            number=3, base=dict(ref="main", sha=BASE), head=dict(sha=SHA, repo=dict(full_name=repo))))
+        def request(path):
+            if path == f"commits/{SHA}":
+                return dict(sha=SHA, parents=[dict(sha=HEAD)])
+            if path == f"git/commits/{HEAD}":
+                return dict(tree=dict(sha=TREE))
+            return self.request(path.replace(workflow, "ci.yml"))
+        blobs = b"file\0" * 6
+        def correction(current):
+            with patch.object(family, "request", request), patch.object(
+                    family.subprocess, "check_output", side_effect=[blobs, current]):
+                return family.correction(repo, workflow, spec, payload, self.dest)
+        self.assertEqual(correction(blobs), {"test": 10})
+        self.assertFalse(correction(blobs + b"changed"))
+        job["steps"][0]["conclusion"] = "skipped"
+        for step in ("Check the tested PR archive", "Confirm the release still points to the verified digest"):
+            self.assertIn("- name: " + step, text)
+            self.assertFalse(recover())
+            job["steps"].append(dict(name=step, conclusion="success"))
+        self.assertEqual(recover(), {"test": 10})
+        self.tested["tree"] = dict(sha=BASE)
+        self.assertFalse(recover())
 
     def test_exact_merge(self):
         self.assertEqual(self.check(), {"test": 10, "stock": 10})
@@ -91,6 +144,53 @@ class FamilyEvidence(unittest.TestCase):
                 self.assertEqual(self.check(), {})
         self.merge["parents"] = [dict(sha=BASE)]
         self.assertEqual(self.check(), {})
+
+    def test_squash_requires_one_matching_merged_owner_pr_and_tested_parents(self):
+        self.merge["parents"] = [dict(sha=BASE)]
+        repo = dict(full_name=REPO)
+        pr = dict(merged_at="date", merge_commit_sha=SHA, user=dict(login=family.OWNER),
+                  base=dict(ref="main", sha=BASE, repo=repo), head=dict(sha=HEAD, repo=repo))
+        self.pulls = [pr]
+        self.assertEqual(self.check(), {"test": 10, "stock": 10})
+        self.pulls = [pr, pr]
+        self.assertEqual(self.check(), {})
+        for change in (dict(merged_at=None), dict(merge_commit_sha=BASE), dict(user=dict(login="other")),
+                       dict(base=dict(pr["base"], sha=HEAD)), dict(head=dict(pr["head"], repo=dict(full_name="fork")))):
+            self.pulls = [dict(pr, **change)]
+            self.assertEqual(self.check(), {})
+        self.pulls = [pr]
+        self.tested["parents"].reverse()
+        self.assertEqual(self.check(), {})
+
+    def test_publication_correction_keeps_only_proven_jobs(self):
+        repo = family.OWNER + "/container-k8s"
+        pr = dict(base=dict(ref="main", sha=BASE), head=dict(sha=SHA, repo=dict(full_name=repo)), number=33)
+        event = dict(action="synchronize", before=HEAD, after=SHA, pull_request=pr)
+        change = dict(status="modified", filename=".github/workflows/prebuilt-binaries.yml")
+        answers = {f"commits/{SHA}": dict(sha=SHA, parents=[dict(sha=HEAD)], files=[change]),
+                   f"git/commits/{HEAD}": dict(sha=HEAD, tree=dict(sha=TREE)),
+                   f"compare/{BASE}...{HEAD}": dict(merge_base_commit=dict(sha=BASE))}
+        self.run.update(repository=dict(full_name=repo), head_repository=dict(full_name=repo),
+                        pull_requests=[dict(number=33)])
+        def request(path, raw=False):
+            return answers[path] if path in answers else self.request(path, raw)
+        with patch.object(family, "request", request):
+            def check():
+                return family.correction(repo, "ci.yml", self.spec, event, self.dest)
+            self.assertEqual(check(), {"test": 10, "stock": 10})
+            self.jobs[1]["conclusion"] = "skipped"
+            self.assertNotIn("stock", check())
+            self.jobs.append(dict(self.jobs[0], name="Verify matching PR checks", labels=["ubuntu-24.04"],
+                                  steps=[dict(name=n, conclusion="success") for n in (
+                                      "Verify successful jobs against the merged tree", "Confirm verified stock")]))
+            self.assertIn("stock", check())
+            self.jobs[-1]["steps"].pop()
+            self.assertNotIn("stock", check())
+            pr["number"] = 34
+            self.assertEqual(check(), {})
+            pr["number"] = 33
+            change["filename"] = "Package.resolved"
+            self.assertEqual(check(), {})
 
     def test_untrusted_runs(self):
         for change in (dict(actor=dict(login="other")), dict(triggering_actor=dict(login="other")),

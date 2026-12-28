@@ -489,7 +489,32 @@ checkout receipt. Edits confined to the family action, this guide or the
 verifier can keep completed runtime and release-tool checks, even when
 GitHub cancelled other jobs. Verifier changes rerun the CI-tool suite.
 The classifier records each retained suite for the merge. Source checks
-still run on the correction.
+still run on the correction. SwiftLint and SwiftFormat also accept a
+verified pass from the preceding PR commit when only independent CI,
+release tooling or documentation changed. The merge checks that the PR
+recorded this pass before skipping the Mac job. Formatter settings or
+driver changes require a full style check. For listed verifier-only changes,
+CI can use the direct main base's release suite. If a permitted correction
+touches the build guide or CI workflow, it runs the affected release
+assertions before accepting that suite.
+
+Only SwiftPM downloads can use an earlier cache key. Compiled test output
+requires matching Swift sources, tests, manifests, toolchain and dependency
+pins. The verifier checks XML paths and line numbers against the checkout.
+A stale report invalidates its own profile. The Linux scanner consumes
+the verified reports from the Mac jobs.
+
+The Container download check verifies the archive and attestation on the PR.
+For that same tested tree, main checks the live release, digest, tag and
+dependency locks. Without a valid PR receipt it downloads and verifies the
+archive itself. Publication fetches the actual bytes for the distribution.
+
+After changes confined to the listed CI controls, automatic publication
+keeps the existing Current tag if the immutable downloads, successful
+package run and both tap formulae agree. Changes to the publication
+workflow must also leave preflight and all subsequent jobs unchanged.
+An explicit package dispatch still targets the exact requested commit.
+Stable promotion always requires Current for that exact commit.
 
 A change to the workflow, source, lock files or pinned toolchain changes
 the tree. For edits limited to listed controller tests, release automation
@@ -1029,6 +1054,16 @@ If a push fails, retry with the same set ID. The command reads the remote
 refs again. It skips confirmed commits and refuses divergent history. Each
 attempt is recorded under
 `~/Library/Caches/container-compose/stack/sets/<id>/<branch>/`.
+
+Coverage uses SwiftPM's active debug profile and five enhanced test bundles.
+One LLVM export feeds the four module reports and the aggregate report.
+A missing bundle fails the check. The exporter ignores other builds on disk.
+
+An update to the same PR can keep the verified Container download when
+the checked release pin, lock, workflow and verification tools still match.
+Each use checks the live tag and release digest. A stable tag at the exact
+main commit can use the successful main Sonar scan and both coverage reports.
+Maintenance candidates still require their own scan and restoration.
 
 ### Other Container repositories
 

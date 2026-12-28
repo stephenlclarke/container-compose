@@ -23,6 +23,7 @@ import argparse
 from datetime import datetime
 import json
 import re
+import subprocess
 import sys
 from typing import Any
 
@@ -188,12 +189,88 @@ def verify(payload: dict[str, Any], *, repository: str, tag: str, sha: str) -> s
     return completed_at
 
 
+def same_package(compare: dict[str, Any], previous: str, head: str) -> bool:
+    """Only allow known non-product changes on a complete, forward comparison."""
+    files = compare.get("files", [])
+    # GitHub limits the unpaginated files list. Never trust a possibly truncated diff.
+    if not (compare.get("status") == "ahead" and compare["merge_base_commit"]["sha"] == previous
+            and compare["commits"][-1]["sha"] == head and 0 < len(files) < 300):
+        return False
+    allowed = {
+        ".github/actions/verified-checks/action.yml", ".github/actions/verified-checks/verify.py",
+        ".github/workflows/quality.yml", ".github/workflows/container-runtime-admission.yml",
+        ".github/workflows/prebuilt-binaries.yml", "Tools/ci/reuse_checks.py",
+        "Tools/ci/test_family_checks.py", "Tools/ci/test_reuse_checks.py",
+        "Tools/release/verify-current-release-readiness.py",
+        "Tools/release/test_verify_current_release_readiness.py", "docs/guides/BUILD.md",
+    }
+    return all(item["status"] in {"modified", "added", "removed"} and item["filename"] in allowed
+               for item in files)
+
+
+def github(path: str, *, raw: bool = False):
+    args = ["gh", "api", path]
+    if raw:
+        args.extend(["-H", "Accept: application/vnd.github.raw+json"])
+    result = subprocess.check_output(args, text=True, timeout=30)
+    return result if raw else json.loads(result)
+
+
+def reusable_current(repository: str, head: str) -> str:
+    """Keep the existing release identity. Never relabel it for a later commit."""
+    tap = "repos/stephenlclarke/homebrew-tap"
+    tap_sha = github(f"{tap}/commits/main")["sha"]
+
+    def formula(name):
+        return github(f"{tap}/contents/Formula/{name}-current.rb?ref={tap_sha}", raw=True)
+
+    compose = formula("container-compose")
+    url = formula_declaration(compose, FORMULA_URL, "URL")
+    match = re.search(r"/releases/download/current-([a-f0-9]{40})/", url)
+    if not match or not re.fullmatch(r"[a-f0-9]{40}", head):
+        return ""
+    previous = match.group(1)
+    prefix = f"repos/{repository}"
+    comparison = github(f"{prefix}/compare/{previous}...{head}")
+    if not same_package(comparison, previous, head):
+        return ""
+    workflow = ".github/workflows/prebuilt-binaries.yml"
+    if any(item["filename"] == workflow for item in comparison["files"]):
+        # A resolver-only edit does not change the package. Check the full
+        # workflow blobs because the comparison patch can be truncated.
+        before, after = (github(f"{prefix}/contents/{workflow}?ref={rev}", raw=True)
+                         for rev in (previous, head))
+        boundary = "\n  release-preflight:\n"
+        if (before.count(boundary) != 1 or after.count(boundary) != 1
+                or before.partition(boundary)[2] != after.partition(boundary)[2]):
+            return ""
+    tag = f"current-{previous}"
+    ref = github(f"{prefix}/git/ref/tags/{tag}")["object"]
+    if ref["type"] != "commit" or ref["sha"] != previous:
+        return ""
+    release = github(f"{prefix}/releases/tags/{tag}")
+    if not all(a.get("state") == "uploaded" and a.get("size", 0) > 0 for a in release["assets"]):
+        return ""
+    runs = github(f"{prefix}/actions/workflows/prebuilt-binaries.yml/runs?head_sha={previous}&status=success&per_page=100")
+    verify(dict(release=release, runs=runs, compose_formula=compose, container_formula=formula("container")),
+           repository=repository, tag=tag, sha=previous)
+    return tag
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
-    parser.add_argument("--tag", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--tag")
+    mode.add_argument("--reuse-current", action="store_true")
     parser.add_argument("--sha", required=True)
     options = parser.parse_args()
+    if options.reuse_current:
+        try:
+            print(reusable_current(options.repository, options.sha))
+        except (ReadinessError, OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as error:
+            print(f"Cannot reuse Current ({type(error).__name__}). Checking the new package.", file=sys.stderr)
+        return 0
     try:
         payload = require_mapping(json.load(sys.stdin), "input")
         print(

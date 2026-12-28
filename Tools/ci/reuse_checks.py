@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import zipfile
@@ -37,6 +38,8 @@ LINK = "Link Compose against the published fork libraries"
 RESTORED = "Confirm verified static link"
 MAC = ("Require a GitHub hosted runner", "Check Xcode 27.3")
 STEPS = {
+    "sonar": ("Validate Runtime", "Validate stock coverage and combine the two runtime reports",
+              "Retain canonical Sonar inputs", "SonarQube scan", "Record successful SonarQube analysis"),
     "receipt": ("Detect Relevant Changes", "Record the precise checkout used for validation"),
     "stock": ("Stock Apple Runtime", *MAC, "Build and test the stock runtime", "Retain stock adapter coverage"),
     "enhanced": ("Enhanced Runtime", *MAC,
@@ -56,8 +59,12 @@ def api(path, *, raw=False):
     return result.stdout if raw else json.loads(result.stdout)
 
 
-def trusted(run, head, tree, event, workflow, *, superseded=False):
+def trusted(run, head, tree, event, workflow, *, superseded=False, base_reports=False):
     complete = run["status"] == "completed" and run["conclusion"] in {"success", "failure"}
+    # The base scanner can still be queued after the independent jobs
+    # have finished. inspect_run requires each job or verifier to have passed.
+    active_base = (base_reports and event == "push" and workflow == "ci"
+                   and run["status"] in {"queued", "in_progress"} and run["conclusion"] is None)
     # Concurrency can cancel a previous PR after individual jobs finished.
     replaced = superseded and event == "pull_request" and (
         (run["status"] == "completed" and run["conclusion"] == "cancelled")
@@ -65,7 +72,7 @@ def trusted(run, head, tree, event, workflow, *, superseded=False):
     )
     return (
         run["event"] == event and run["path"] == f".github/workflows/{workflow}.yml"
-        and (complete or replaced)
+        and (complete or replaced or active_base)
         and run["actor"]["login"] == run["triggering_actor"]["login"] == OWNER
         and run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO
         and run["head_sha"] == run["head_commit"]["id"] == head
@@ -149,6 +156,9 @@ def reports(artifact, key, directory):
         if any(not 0 < entry.file_size <= 64_000_000 for entry in archive.infolist()):
             return False
         payload = {name: archive.read(name) for name in names}
+    root = Path(__file__).resolve().parents[2]
+    validate = runpy.run_path(str(root / "Tools/coverage/validate_runtime_report.py"))["validate"]
+    validate(payload["stock.xml" if key == "stock" else "coverage.xml"], key, root)
     for name, body in payload.items():
         path = directory / key / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -164,7 +174,7 @@ def retained_profile(jobs, key):
     # inspect_run has already validated the unique classifier and its runner.
     classifier = next(job for job in jobs if job["name"] == STEPS["receipt"][0])
     required = {"Verify successful checks for the tested tree",
-                f"Retain verified {key} coverage for this run"}
+                "Confirm verified Swift style" if key == "style" else f"Retain verified {key} coverage for this run"}
     return required <= {s["name"] for s in classifier["steps"] if s["conclusion"] == "success"}
 
 
@@ -186,7 +196,7 @@ def inspect_run(run, tree, parents, directory, wanted, *, jobs=None):
     eligible = {key for key in wanted - {"link"} if passed(jobs, run, key)}
     if "link" in wanted and passed(jobs, run, "enhanced", link_only=True):
         eligible.add("link")
-    eligible.update(key for key in wanted & FILES.keys() if retained_profile(jobs, key))
+    eligible.update(key for key in wanted & (FILES.keys() | {"style"}) if retained_profile(jobs, key))
     eligible.update(key for key in SUITES if key in wanted and retained_suite(jobs, key))
     if not eligible:
         return set()
@@ -216,39 +226,92 @@ def inspect_run(run, tree, parents, directory, wanted, *, jobs=None):
     return accepted
 
 
-def unchanged_runtime(base, sha):
-    """Allow only controller edits that neither runtime reads. Unknown paths invalidate both."""
-    changed = subprocess.check_output(
+CONTROLLERS = {b"Tools/ci/reuse_checks.py", b"Tools/ci/test_reuse_checks.py",
+               b"Tools/ci/test_family_checks.py", b".github/actions/verified-checks/action.yml",
+               b".github/actions/verified-checks/verify.py", b".github/workflows/quality.yml",
+               b".github/workflows/container-runtime-admission.yml"}
+RELEASE_ASSERTIONS = {
+    b"docs/guides/BUILD.md": "test_active_documentation_has_no_singleton_current_release_pointer",
+    b".github/workflows/ci.yml": "test_release_sonar_step_preserves_and_restores_canonical_main",
+}
+
+
+def changed_paths(base, sha):
+    return set(subprocess.check_output(
         ["git", "diff", "--no-renames", "--name-only", "-z", base, sha, "--"], timeout=20
-    ).split(b"\0")
-    return all(not path or path.startswith((b"Tools/release/test_", b"Tools/ci/test_",
-                                           b"Tools/coverage/test_", b"docs/guides/"))
-               or path in {b"Tools/release/stable-release-preflight.py",
-                           b"Tools/release/unattended-release-request.py",
-                           b"Tools/release/verify-current-release-readiness.py",
-                           b".github/workflows/scheduled-stable-release.yml"}
-               for path in changed)
-
-
-def prior_pr(payload, parents, directory):
-    """Consider only a direct update to the same owner PR and unchanged base."""
-    old = payload.get("before", "")
-    if (payload.get("action") != "synchronize" or len(parents) != 2
-            or not re.fullmatch("[0-9a-f]{40}", old) or payload.get("after") != parents[1]):
-        return {}
-    base, head = parents
-    pr = payload["pull_request"]
-    if (pr["head"]["repo"]["full_name"] != REPO or pr["base"]["sha"] != base
-            or pr["head"]["sha"] != head or pr["base"]["ref"] != "main"):
-        return {}
-    if subprocess.check_output(["git", "show", "-s", "--format=%P", head], text=True).strip() != old:
-        return {}
-    paths = set(subprocess.check_output(
-        ["git", "diff", "--no-renames", "--name-only", "-z", old, head, "--"], timeout=20
     ).split(b"\0")) - {b""}
-    # Only the CI suite reads the verifier and its tests. Compose does not
-    # consume the family action. Source checks always validate licence headers.
-    verifier = {b"Tools/ci/reuse_checks.py", b"Tools/ci/test_reuse_checks.py"}
+
+
+def controller_checks(paths):
+    """Keep main results only for profiles independent of every changed file."""
+    other = paths - CONTROLLERS
+    allowed = {b"Tools/release/stable-release-preflight.py",
+               b"Tools/release/unattended-release-request.py",
+               b"Tools/release/verify-current-release-readiness.py",
+               b".github/workflows/prebuilt-binaries.yml",
+               b".github/workflows/scheduled-stable-release.yml"}
+    if any(path not in allowed and not path.startswith((b"Tools/release/test_", b"Tools/ci/test_",
+                                                       b"Tools/coverage/test_", b"docs/guides/"))
+           for path in other):
+        return set()
+    return set(FILES) | ({"release"} if other <= {b"docs/guides/BUILD.md"} else set())
+
+
+def confirm_release(paths, selected):
+    """Run only the release assertions that read changed controller files."""
+    tests = ["Tools.release.test_container_stack_release.ContainerStackReleasePolicyTests." + name
+             for path, name in RELEASE_ASSERTIONS.items() if path in paths]
+    if "release" in selected and tests:
+        try:
+            subprocess.run([sys.executable, "-B", "-m", "unittest", *tests], check=True, timeout=45)
+        except (OSError, subprocess.SubprocessError):
+            print("::warning::Release input check failed. Running the release suite.")
+            selected.pop("release")
+
+
+def coverage_repair(paths):
+    return ({b".github/workflows/ci.yml", b"Tools/coverage/validate_runtime_report.py"} <= paths
+            or {b"Tools/coverage/export_swift.py", b"Makefile"} <= paths)
+
+
+def coverage_inputs(paths, old, head):
+    """A coverage repair can retain only the untouched stock and link jobs."""
+    other = paths - CONTROLLERS - {b".github/workflows/ci.yml", b".github/workflows/prebuilt-binaries.yml",
+                                   b"Tools/coverage/validate_runtime_report.py", b"Makefile",
+                                   b"Tools/coverage/export_swift.py", b"Tools/coverage/test_export_swift.py",
+                                   b"Tools/release/verify-current-release-readiness.py",
+                                   b"Tools/release/test_verify_current_release_readiness.py",
+                                   b"Tools/release/test_container_stack_release.py", b"docs/guides/BUILD.md"}
+    if other:
+        return set()
+    def inputs(rev):
+        content = subprocess.check_output(["git", "show", f"{rev}:.github/workflows/ci.yml"])
+        marker = b"      - name: Resolve stack refs"
+        if content.count(marker) != 1:
+            raise ValueError("Unknown CI job layout")
+        # Stock runs SwiftPM directly and the static link uses consume.py.
+        # Neither invokes make. Only the tag scan selector may differ here.
+        prefix = content.split(marker, 1)[0]
+        return prefix.replace(b"steps.previous.outputs.sonar == 'true' && 'false' || steps.filter.outputs.runtime",
+                              b"steps.filter.outputs.runtime")
+    return {"stock", "link"} if inputs(old) == inputs(head) else set()
+
+
+def correction_inputs(paths, kind, old, head):
+    """Exclude unknown inputs. Style and CI run independently."""
+    if kind == "quality":
+        safe = {b".github/workflows/ci.yml", b".github/workflows/container-runtime-admission.yml",
+                b"Tools/ci/reuse_checks.py",
+                b"Tools/ci/test_reuse_checks.py", b"Tools/ci/test_family_checks.py"}
+        if all(path in safe or path.startswith((b"docs/", b".github/actions/", b"Tools/release/"))
+               for path in paths):
+            return {"style"}
+        return set()
+    if coverage_repair(paths):
+        return coverage_inputs(paths, old, head)
+    # Only the CI suite reads the verifier and its tests. Source checks
+    # always validate licence headers.
+    verifier = CONTROLLERS - {b".github/actions/verified-checks/action.yml"}
     # Permit the initial addition of confirmation steps only. Any other
     # workflow edit invalidates the jobs, including changes to the matrix.
     workflow = b".github/workflows/ci.yml"
@@ -262,23 +325,49 @@ def prior_pr(payload, parents, directory):
              f"        if: steps.previous.outputs.{key} == 'true'\n"
              f"""        run: echo 'Verified {key} tool tests.' >> "$GITHUB_STEP_SUMMARY"\n\n""").encode()
             for key in SUITES)
-        if previous.count(marker) != 1 or current != previous.replace(marker, confirmations + marker):
-            return {}
+        # Tag-only selection leaves all PR compiler and scanner inputs unchanged.
+        before = b"      runtime: ${{ steps.filter.outputs.runtime }}\n"
+        after = b"      runtime: ${{ steps.previous.outputs.sonar == 'true' && 'false' || steps.filter.outputs.runtime }}\n"
+        tag_only = previous.count(before) == 1 and current == previous.replace(before, after)
+        if not tag_only and (previous.count(marker) != 1 or current != previous.replace(marker, confirmations + marker)):
+            return set()
     if changed - verifier - {b".github/actions/verified-checks/action.yml", b"docs/guides/BUILD.md"}:
-        return {}
+        return set()
     wanted = {"stock", "enhanced", "link", "release"}
     if not changed & verifier and workflow not in paths:
         wanted.add("ci")
+    return wanted
+
+
+def prior_pr(payload, parents, directory, workflow="ci"):
+    """Consider only a direct update to the same owner PR and unchanged base."""
+    old = payload.get("before", "")
+    if (payload.get("action") != "synchronize" or len(parents) != 2
+            or not re.fullmatch("[0-9a-f]{40}", old) or payload.get("after") != parents[1]):
+        return {}
+    base, head = parents
+    pr = payload["pull_request"]
+    if (pr["head"]["repo"]["full_name"] != REPO or pr["base"]["sha"] != base
+            or pr["head"]["sha"] != head or pr["base"]["ref"] != "main"):
+        return {}
+    if subprocess.check_output(["git", "show", "-s", "--format=%P", head], text=True).strip() != old:
+        return {}
+    paths = changed_paths(old, head)
+    wanted = correction_inputs(paths, workflow, old, head)
+    if not wanted:
+        return {}
     tree = subprocess.check_output(["git", "rev-parse", f"{old}^{{tree}}"], text=True).strip()
-    path = f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={old}&per_page=1"
+    path = f"actions/workflows/{workflow}.yml/runs?event=pull_request&head_sha={old}&per_page=1"
     runs = api(path)["workflow_runs"]
-    if not runs or not trusted(runs[0], old, tree, "pull_request", "ci", superseded=True):
+    if not runs or not trusted(runs[0], old, tree, "pull_request", workflow, superseded=True):
         return {}
     run = runs[0]
     if run["head_branch"] != pr["head"]["ref"] or [p["number"] for p in run["pull_requests"]] != [pr["number"]]:
         return {}
     keys = inspect_run(run, tree, [base, old], directory, wanted)
-    return {key: run["id"] for key in keys}
+    selected = {key: run["id"] for key in keys}
+    confirm_release(paths, selected)
+    return selected
 
 
 def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=False):
@@ -305,8 +394,8 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
         candidates.append(("pull_request", parents[1]))
     selected = {}
     event_file = os.getenv("GITHUB_EVENT_PATH")
-    if is_pr and not tag and "release" in wanted and event_file and parents and parents[0] == base:
-        selected = prior_pr(json.loads(Path(event_file).read_text()), parents, directory)
+    if is_pr and not tag and wanted & {"release", "style"} and event_file and parents and parents[0] == base:
+        selected = prior_pr(json.loads(Path(event_file).read_text()), parents, directory, workflow)
         wanted.difference_update(selected)
     for event, head in candidates:
         if not wanted:
@@ -327,19 +416,46 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
             wanted.difference_update({key for key in wanted if any(
                 key != "link" and job["name"] == STEPS[key][0] and job["conclusion"] not in {"success", "skipped"}
                 for job in jobs)})
+        if tag and event == "push" and workflow == "ci" and run["conclusion"] == "success":
+            wanted.add("sonar")
         for key in inspect_run(run, tree, parents, directory, wanted, jobs=jobs):
             selected[key] = run["id"]
             wanted.remove(key)
-    # A controller-only PR can use the previous protected main reports.
+        # Never infer a scan from a PR, a skipped scanner, or a maintenance
+        # candidate. Require both validated reports from this same main run.
+        wanted.discard("sonar")
+        if "sonar" in selected and (not FILES.keys() <= selected.keys()
+                or not re.fullmatch(r"v?[0-9]+[.][0-9]+[.][0-9]+", os.getenv("GITHUB_REF_NAME", ""))
+                or api("git/ref/heads/main")["object"]["sha"] != sha):
+            selected.pop("sonar")
+    # A controller-only PR can use the previous protected main checks.
     # This is deliberately limited to the direct base, never a branch name.
-    profiles = wanted & FILES.keys()
-    if profiles and base and parents and parents[0] == base and re.fullmatch("[0-9a-f]{40}", base) and not tag and unchanged_runtime(base, sha):
-        base_tree = subprocess.check_output(["git", "rev-parse", f"{base}^{{tree}}"], text=True).strip()
-        path = f"actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={base}&per_page=1"
-        runs = api(path)["workflow_runs"]
-        if runs and trusted(runs[0], base, base_tree, "push", "ci"):
-            for key in inspect_run(runs[0], base_tree, [], directory, profiles):
-                selected[key] = runs[0]["id"]
+    if (wanted & (FILES.keys() | {"release"}) and base and parents and parents[0] == base
+            and re.fullmatch("[0-9a-f]{40}", base) and not tag):
+        paths = changed_paths(base, sha)
+        if coverage_repair(paths):
+            # A previous main job can itself have retained a PR report. Trace
+            # the link to its tested merge instead of inferring it from a skip.
+            profiles = wanted & coverage_inputs(paths, base, sha)
+            if profiles:
+                tree_id, *refs = subprocess.check_output(
+                    ["git", "show", "-s", "--format=%T %P", base], text=True).split()
+                if len(refs) == 2:
+                    prior = api(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={refs[1]}&per_page=1")["workflow_runs"]
+                    if prior and trusted(prior[0], refs[1], tree_id, "pull_request", "ci"):
+                        for key in inspect_run(prior[0], tree_id, refs, directory, profiles):
+                            selected[key] = prior[0]["id"]
+            profiles = set()
+        else:
+            profiles = wanted & controller_checks(paths)
+        if profiles:
+            base_tree = subprocess.check_output(["git", "rev-parse", f"{base}^{{tree}}"], text=True).strip()
+            path = f"actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={base}&per_page=1"
+            runs = api(path)["workflow_runs"]
+            if runs and trusted(runs[0], base, base_tree, "push", "ci", base_reports=True):
+                inherited = {key: runs[0]["id"] for key in inspect_run(runs[0], base_tree, [], directory, profiles)}
+                confirm_release(paths, inherited)
+                selected.update(inherited)
     if "enhanced" in selected:
         selected.pop("link", None)
     return selected
