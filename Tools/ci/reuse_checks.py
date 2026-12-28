@@ -56,8 +56,12 @@ def api(path, *, raw=False):
     return result.stdout if raw else json.loads(result.stdout)
 
 
-def trusted(run, head, tree, event, workflow, *, superseded=False):
+def trusted(run, head, tree, event, workflow, *, superseded=False, base_reports=False):
     complete = run["status"] == "completed" and run["conclusion"] in {"success", "failure"}
+    # The base scanner can still be queued after the independent jobs
+    # have finished. inspect_run requires each job or verifier to have passed.
+    active_base = (base_reports and event == "push" and workflow == "ci"
+                   and run["status"] in {"queued", "in_progress"} and run["conclusion"] is None)
     # Concurrency can cancel a previous PR after individual jobs finished.
     replaced = superseded and event == "pull_request" and (
         (run["status"] == "completed" and run["conclusion"] == "cancelled")
@@ -65,7 +69,7 @@ def trusted(run, head, tree, event, workflow, *, superseded=False):
     )
     return (
         run["event"] == event and run["path"] == f".github/workflows/{workflow}.yml"
-        and (complete or replaced)
+        and (complete or replaced or active_base)
         and run["actor"]["login"] == run["triggering_actor"]["login"] == OWNER
         and run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO
         and run["head_sha"] == run["head_commit"]["id"] == head
@@ -384,7 +388,7 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
             base_tree = subprocess.check_output(["git", "rev-parse", f"{base}^{{tree}}"], text=True).strip()
             path = f"actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={base}&per_page=1"
             runs = api(path)["workflow_runs"]
-            if runs and trusted(runs[0], base, base_tree, "push", "ci"):
+            if runs and trusted(runs[0], base, base_tree, "push", "ci", base_reports=True):
                 inherited = {key: runs[0]["id"] for key in inspect_run(runs[0], base_tree, [], directory, profiles)}
                 confirm_release(paths, inherited)
                 selected.update(inherited)

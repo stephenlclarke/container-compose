@@ -210,11 +210,14 @@ class ReuseTests(unittest.TestCase):
             selected = rc.select("ci", TESTED, HEAD, [BASE, HEAD], self.folder, False,
                                  base=BASE, is_pr=True)
         self.assertEqual(set(selected), {"stock", "enhanced"})
+        self.run_info.update(status="queued", conclusion=None)
+        self.assertFalse(rc.trusted(self.run_info, BASE, TREE, "push", "ci"))
+        self.jobs["enhanced"].update(status="in_progress", conclusion=None)
         with patch.object(rc, "api", self.api), patch.object(rc.subprocess, "check_output",
                 side_effect=[b"Tools/ci/reuse_checks.py\0.github/workflows/quality.yml\0", TREE]):
             selected = rc.select("ci", TESTED, HEAD, [BASE, HEAD], self.folder, False,
                                  base=BASE, is_pr=True)
-        self.assertEqual(set(selected), {"stock", "enhanced", "release"})
+        self.assertEqual(set(selected), {"stock", "release"})
 
     def test_unrecognised_runtime_inputs_invalidate_both_profiles(self):
         for path in ("Sources/a.swift", "Package.stock.resolved", "Tools/release/stack-refs.json",
