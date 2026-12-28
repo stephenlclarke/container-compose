@@ -2006,7 +2006,64 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
         self.assertIn("compose/bin/compose", renderer)
         self.assertIn('if [[ "${RELEASE_PRERELEASE}" != "true" ]]', renderer)
         self.assertIn("isImmutable", renderer)
-        self.assertEqual(renderer.count('"${version_policy_args[@]}"'), 2)
+        self.assertNotIn("version_policy_args", renderer)
+        self.assertIn("set -- --omit-version", renderer)
+        self.assertIn("missing unique published digest", renderer)
+
+    def test_renderer_uses_staged_assets_and_system_bash_for_both_lanes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tap = root / "tap"
+            tap.mkdir()
+            subprocess.run(["git", "init", "-q", str(tap)], check=True)
+            (root / "Formula").mkdir()
+            (root / "Formula/container.rb").write_text(
+                'class Container < Formula\n  url "https://example.org/a"\n  version "1"\n'
+                '  sha256 "abc"\n  def caveats\n    <<~EOS\n'
+                '      This formula installs the test prebuilt package asset:\n'
+                '        old.tar.gz\n    EOS\n  end\nend\n')
+            gh = root / "gh"
+            gh.write_text('#!/bin/bash\n[[ "$1:$2" == release:view ]] || exit 42\n'
+                          'printf "%s\n" "$SNAPSHOT"\n')
+            gh.chmod(0o755)
+            assets = []
+            for name, entry in (("plugin.tar.gz", "compose/bin/compose"), ("host.tar.gz", "./bin/container")):
+                with tarfile.open(root / name, "w:gz") as archive:
+                    archive.addfile(tarfile.TarInfo(entry))
+                digest = hashlib.sha256((root / name).read_bytes()).hexdigest()
+                (root / (name + ".sha256")).write_text(f"{digest}  {name}\n")
+                for filename in (name, name + ".sha256"):
+                    data = (root / filename).read_bytes()
+                    assets.append(dict(name=filename, state="uploaded", size=len(data),
+                                       digest="sha256:" + hashlib.sha256(data).hexdigest()))
+            env = dict(PATH=f"{root}:{os.environ['PATH']}", HOME=tmp, GH_TOKEN="fixture",
+                       RUNNER_TEMP=tmp, RELEASE_REPOSITORY="stephenlclarke/container-compose",
+                       RELEASE_TAG="0.16.1", RELEASE_LABEL="test", ASSET="plugin.tar.gz",
+                       FORMULA="container-compose.rb", FORMULA_CLASS="ContainerCompose",
+                       FORMULA_VERSION="0.16.1", PLUGIN_VERSION="0.16.1", RUNTIME_ASSET="host.tar.gz",
+                       RUNTIME_VERSION="0.16.1", RUNTIME_FORMULA="container", CONTAINER_FORMULA="container.rb",
+                       CONTAINER_FORMULA_CLASS="Container", CONTAINER_COMPOSE_FORMULA="container-compose",
+                       COMPOSE_SOURCE_DIR=str(ROOT), CONTAINER_SOURCE_DIR=tmp, TAP_DIR=str(tap))
+            candidate = root / "candidate/Tools/release"
+            candidate.mkdir(parents=True)
+            (candidate / "update-homebrew-formula.py").symlink_to(ROOT / "Tools/release/update-homebrew-formula.py")
+            (candidate / TEMPLATE.name).write_text("obsolete candidate recipe")
+            env["COMPOSE_SOURCE_DIR"] = str(root / "candidate")
+            for current in (True, False):
+                env.update(RELEASE_PRERELEASE=str(current).lower(), SNAPSHOT=json.dumps(dict(
+                    tagName=env["RELEASE_TAG"], isDraft=False, isImmutable=True,
+                    isPrerelease=current, assets=assets)))
+                result = subprocess.run(["/bin/bash", str(FORMULA_RENDERER)], env=env,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("Downloading", result.stdout)
+                for key in ("FORMULA", "CONTAINER_FORMULA"):
+                    text = (tap / "Formula" / env[key]).read_text()
+                    self.assertIn("/0.16.1/", text)
+                    self.assertEqual('  version "0.16.1"' in text, current)
+                    if key == "FORMULA":
+                        self.assertIn('if (buildpath/"compose").directory?', text)
+                        self.assertNotIn("obsolete candidate recipe", text)
 
     def test_stable_package_verifier_requires_homebrew_derived_version(self) -> None:
         verifier = self.script[

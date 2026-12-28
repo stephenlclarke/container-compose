@@ -202,6 +202,12 @@ class ReuseTests(unittest.TestCase):
         self.artifacts[0]["workflow_run"]["id"] = 19
         self.assertEqual(self.select(), {})
 
+    def test_install_recipe_correction_keeps_only_independent_results(self):
+        paths = {b"Tools/release/render-homebrew-stack-formulae.sh", b"Tools/release/container-compose.rb.in",
+                 b"Tools/release/test_container_stack_release.py"}
+        self.assertEqual(rc.correction_inputs(paths, "ci", HEAD, MERGED), {"ci", "enhanced", "stock", "link"})
+        self.assertFalse(rc.correction_inputs(paths | {b"Makefile"}, "ci", HEAD, MERGED))
+
     def test_controller_only_reuse_is_limited_to_runtime_profiles(self):
         self.run_info.update(event="push", head_branch="main", head_sha=BASE,
                              head_commit=dict(id=BASE, tree_id=TREE))
@@ -233,6 +239,7 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(rc.controller_checks(rc.CONTROLLERS | {b"docs/guides/BUILD.md"}),
                          {"stock", "enhanced", "release"})
         self.assertEqual(rc.controller_checks({b"Tools/release/test_policy.py"}), {"stock", "enhanced"})
+        self.assertEqual(rc.controller_checks({b"Tools/release/container-compose.rb.in"}), {"stock", "enhanced"})
         selected = {"release": 42, "stock": 42}
         with patch.object(rc.subprocess, "run") as run:
             rc.confirm_release(rc.CONTROLLERS, selected)

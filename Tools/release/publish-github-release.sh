@@ -458,6 +458,10 @@ restore_published_release_assets() {
         "${name}" >&2
       return 1
     fi
+    if [[ -f "$asset" && ! -L "$asset" &&
+          "sha256:$(shasum -a 256 "$asset" | awk '{print $1}')" == "$remote_digest" ]]; then
+      continue
+    fi
     "${GH}" release download "${RELEASE_TAG}" --repo "${RELEASE_REPOSITORY}" \
       --pattern "${name}" --dir "${temporary}"
     downloaded="${temporary}/${name}"
@@ -473,6 +477,7 @@ restore_published_release_assets() {
   done
   for asset in "${release_assets[@]}"; do
     name="$(basename "${asset}")"
+    [[ -f "$temporary/$name" ]] || continue
     replacement="$(mktemp "$(dirname "${asset}")/.${name}.published.XXXXXX")"
     cp "${temporary}/${name}" "${replacement}"
     staged_replacements+=("${replacement}")
@@ -486,7 +491,7 @@ restore_published_release_assets() {
 
   for index in "${!staged_replacements[@]}"; do
     mv -f "${staged_replacements[${index}]}" "${staged_destinations[${index}]}"
-    staged_replacements[${index}]=""
+    staged_replacements[index]=""
   done
   find "${temporary}" -depth -delete
   trap - RETURN
