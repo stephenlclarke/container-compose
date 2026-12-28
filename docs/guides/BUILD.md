@@ -473,6 +473,21 @@ The dry run validates retained evidence but deliberately reads no token and perf
 
 Run `make upstream-divergence-report` before upstream handoff, runtime-stack promotion, or release review work. The report compares `container`, `containerization`, and `container-builder-shim` against their Apple upstream `main` refs, lists fork-only and upstream-only commit subjects, and checks whether Apple upstream can merge cleanly into the local checkout. Use `make upstream-divergence-check` when the review needs a hard failure, and `make upstream-divergence-release-check` before a stable release so an upstream-behind fork cannot be promoted.
 
+### Local Mac checks
+
+Stock, enhanced, Swift style and guest checks use the dedicated
+`compose-mbp` runner. Keep it online with Xcode 27.3 (27C47). The jobs
+queue locally if it is busy. Linux jobs handle classification, report
+validation and publication. No PR job falls back to a hosted Mac.
+
+Only the owner can run Mac checks on a PR from an owner branch in this
+repository targeting main. For external or bot changes, review the exact
+diff and use an owner branch for the trusted change. Keep GitHub approval
+enabled for all external contributors. Never approve an unreviewed workflow
+on the signing Mac. The Keychain check uses a disposable fixture only.
+If the runner is re-registered, update the verified runner ID in
+`Tools/ci/reuse_checks.py` and its tests before relying on new receipts.
+
 ### Reuse successful checks
 
 The PR runs both runtime profiles with coverage when runtime validation is
@@ -498,9 +513,14 @@ CI can use the direct main base's release suite. If a permitted correction
 touches the build guide or CI workflow, it runs the affected release
 assertions before accepting that suite.
 
-Only SwiftPM downloads can use an earlier cache key. Compiled test output
-requires matching Swift sources, tests, manifests, toolchain and dependency
-pins. The verifier checks XML paths and line numbers against the checkout.
+Reopening the same PR can reuse completed jobs when both merge parents and
+the tested tree still match. A guest PR can reuse successful Linux outputs
+with matching Linux steps, pinned source and available coverage and root
+filesystem archives. Guest publication uses its own Linux run.
+
+The MBP keeps separate stock and enhanced SwiftPM build directories under
+`~/Library/Caches/container-compose/ci`. The toolchain and dependency
+inputs determine the directory. SwiftPM checks incremental inputs. The verifier checks XML paths and line numbers against the checkout.
 A stale report invalidates its own profile. The Linux scanner consumes
 the verified reports from the Mac jobs.
 
@@ -546,7 +566,7 @@ formula syntax, the isolated Swift runtime suite, and the pinned Compose compari
 suite, including live `build --check` against the matched container backend.
 The Container integration segment uses a per-candidate ignored test app/log root,
 so it cannot inherit or leave persistent macOS runtime state between release-gate
-runs. The post-tag Stable Release Gate runs on a GitHub-hosted Mac.
+runs. The post-tag Stable Release Gate runs on the same dedicated MBP.
 It checks the published stack against the signed tag and the immutable source
 and tap checkouts. It reuses successful main CI and the published binaries.
 The local full gate covers runtime integration and Docker Compose parity.

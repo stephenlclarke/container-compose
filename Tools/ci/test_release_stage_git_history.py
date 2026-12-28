@@ -211,16 +211,26 @@ class RecoverableStackBuildPolicyTests(unittest.TestCase):
                 recipe = make_target(target, end)
                 self.assertIn("$(TOOL_TEST_TEMP_ENV)", recipe)
 
-    def test_runtime_validation_uses_pinned_managed_macos_toolchain(self) -> None:
-        runtime_validation = CI_WORKFLOW.split("  enhanced_runtime:", 1)[1].split(
-            "  validate_runtime:", 1
-        )[0]
-        self.assertIn("runs-on: xcode-27", runtime_validation)
-        self.assertIn(
-            "DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer",
-            runtime_validation,
-        )
-        self.assertNotIn("self-hosted", runtime_validation)
+    def test_mac_checks_admit_only_the_dedicated_runner_before_checkout(self) -> None:
+        for workflow, jobs in (("ci", ("stock_runtime", "enhanced_runtime")),
+                               ("quality", ("swift-style",)), ("guest-producer", ("macos",))):
+            text = (REPOSITORY_ROOT / ".github/workflows" / f"{workflow}.yml").read_text()
+            self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
+            self.assertIn("github.triggering_actor == 'stephenlclarke'", text)
+            self.assertIn("github.event.pull_request.user.login == 'stephenlclarke'", text)
+            self.assertNotIn("runs-on: xcode-", text)
+            self.assertNotIn("runs-on: macos-", text)
+            for job in jobs:
+                block = text.split(f"\n  {job}:\n", 1)[1].split("uses: actions/checkout", 1)[0]
+                self.assertIn("runs-on: [self-hosted, macOS, ARM64, compose-mbp]", block)
+                self.assertIn("container-compose-release-StevesM5Pro", block)
+                if workflow == "guest-producer":
+                    self.assertIn("needs.source.result == 'success'", block)
+                else:
+                    self.assertIn("needs.changes.outputs.mac_allowed == 'true'", block)
+                if workflow != "quality":
+                    self.assertIn("DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer", block)
+                    self.assertIn("Build version 27C47", block)
 
     def test_heavy_validation_requires_stock_runtime_success(self) -> None:
         job = CI_WORKFLOW.split("  validate:\n", 1)[1].split("  validate-lightweight:", 1)[0]

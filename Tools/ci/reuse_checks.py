@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -36,7 +37,11 @@ SUITES = ("ci", "release")
 FILES = {"stock": {"stock.xml"}, "enhanced": {"coverage.xml", "Tools/compose-normalizer/coverage.out"}}
 LINK = "Link Compose against the published fork libraries"
 RESTORED = "Confirm verified static link"
-MAC = ("Require a GitHub hosted runner", "Check Xcode 27.3")
+MBP = "container-compose-release-StevesM5Pro"
+MBP_ID = 22
+MBP_LABELS = {"self-hosted", "macOS", "ARM64", "compose-mbp"}
+GUARD = "Require the dedicated Compose MBP"
+MAC = (GUARD, "Check Xcode 27.3")
 STEPS = {
     "sonar": ("Validate Runtime", "Validate stock coverage and combine the two runtime reports",
               "Retain canonical Sonar inputs", "SonarQube scan", "Record successful SonarQube analysis"),
@@ -49,7 +54,7 @@ STEPS = {
     "handoff": ("Validate", "Check handoff registry"),
     "ci": ("Tool Tests (ci)", "Run tool tests"),
     "release": ("Tool Tests (release)", "Run tool tests"),
-    "style": ("SwiftLint/SwiftFormat", "Run deterministic Swift style checks"),
+    "style": ("SwiftLint/SwiftFormat", GUARD, "Run deterministic Swift style checks"),
 }
 
 
@@ -81,6 +86,17 @@ def trusted(run, head, tree, event, workflow, *, superseded=False, base_reports=
     )
 
 
+def dedicated_mbp(job):
+    return (job.get("runner_id") == MBP_ID and job.get("runner_name") == MBP
+            and set(job["labels"]) == MBP_LABELS)
+
+
+def expected_runner(job, key):
+    if key in FILES or key == "style":
+        return dedicated_mbp(job)
+    return job["labels"] == ["ubuntu-24.04"] and (job.get("runner_name") or "").startswith("GitHub Actions ")
+
+
 def passed(jobs, run, key, *, link_only=False):
     name, *required = STEPS[key]
     matches = [j for j in jobs if j["name"] == name]
@@ -93,14 +109,13 @@ def passed(jobs, run, key, *, link_only=False):
     if len(matches) != 1:
         return False
     job = matches[0]
-    label = "xcode-27" if key in FILES else "macos-26" if key == "style" else "ubuntu-24.04"
     successful = {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
     if link_only:
         required = (*MAC, "Checkout container-compose")
     return (
         job["run_id"] == run["id"] and job["head_sha"] == run["head_sha"]
         and job["status"] == "completed" and (job["conclusion"] == "success" or (link_only and job["conclusion"] == "failure"))
-        and job["labels"] == [label] and (job.get("runner_name") or "").startswith("GitHub Actions ")
+        and expected_runner(job, key)
         and set(required) <= successful
         and (key != "enhanced" or LINK in successful or RESTORED in successful)
     )
@@ -118,12 +133,12 @@ def previous_link(run_id, attempt, head):
             return False
         job = matches[0]
         if (job["run_id"] != run_id or job["run_attempt"] != number or job["head_sha"] != head
-                or job["status"] != "completed" or job["labels"] != ["xcode-27"]):
+                or job["status"] != "completed" or not dedicated_mbp(job)):
             return False
         steps = {step["name"]: step["conclusion"] for step in job["steps"]}
         if steps.get(LINK) in (None, "skipped"):
             continue
-        return (steps[LINK] == "success" and (job.get("runner_name") or "").startswith("GitHub Actions ")
+        return (steps[LINK] == "success"
                 and all(steps.get(name) == "success" for name in (*MAC, "Checkout container-compose")))
     return False
 
@@ -356,6 +371,24 @@ def correction_inputs(paths, kind, old, head):
     return wanted
 
 
+def same_pr_run(payload, workflow, tree, parents, directory, wanted):
+    """Recover a reopened PR only against the same base, tip and synthetic merge tree."""
+    pr = payload["pull_request"]
+    if (len(parents) != 2 or pr["head"]["repo"]["full_name"] != REPO
+            or pr["base"]["ref"] != "main" or [pr["base"]["sha"], pr["head"]["sha"]] != parents):
+        return {}
+    run_id = int(os.environ["GITHUB_RUN_ID"])
+    path = f"actions/workflows/{workflow}.yml/runs?event=pull_request&head_sha={parents[1]}&per_page=5"
+    for run in api(path)["workflow_runs"]:
+        if run["id"] >= run_id or run["head_branch"] != pr["head"]["ref"]:
+            continue
+        if ([p["number"] for p in run["pull_requests"]] != [pr["number"]]
+                or not trusted(run, parents[1], tree, "pull_request", workflow, superseded=True)):
+            break
+        return {key: run["id"] for key in inspect_run(run, tree, parents, directory, wanted)}
+    return {}
+
+
 def prior_pr(payload, parents, directory, workflow="ci"):
     """Consider only a direct update to the same owner PR and unchanged base."""
     old = payload.get("before", "")
@@ -412,7 +445,11 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
     selected = {}
     event_file = os.getenv("GITHUB_EVENT_PATH")
     if is_pr and not tag and wanted & {"release", "style"} and event_file and parents and parents[0] == base:
-        selected = prior_pr(json.loads(Path(event_file).read_text()), parents, directory, workflow)
+        payload = json.loads(Path(event_file).read_text())
+        if payload.get("action") == "reopened":
+            selected = same_pr_run(payload, workflow, tree, parents, directory, wanted)
+        else:
+            selected = prior_pr(payload, parents, directory, workflow)
         wanted.difference_update(selected)
     for event, head in candidates:
         if not wanted:
@@ -478,8 +515,73 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
     return selected
 
 
+def guest_inputs(sha, source):
+    """Only compare a literal PR source, its image selection and the complete Linux build."""
+    workflow = api(f"contents/.github/workflows/guest-producer.yml?ref={sha}")
+    text = base64.b64decode(workflow["content"], validate=False).decode()
+    if (not re.fullmatch("[0-9a-f]{40}", source) or text.count(f"\n            SOURCE={source}\n") != 1
+            or text.count("\n  linux:\n") != 1 or text.count("\n  integration:\n") != 1):
+        raise ValueError("Unrecognised guest inputs")
+    controls, jobs = text.split("\n  linux:\n")
+    resolver = controls.split("      - name: Check source identity\n", 1)[1].split("\n      - ", 1)[0]
+    linux = jobs.split("\n  integration:\n", 1)[0]
+    return (controls.split("\nenv:\n", 1)[1].split("\nconcurrency:", 1)[0], resolver,
+            linux.removeprefix("    if: needs.source.outputs.linux_run == ''\n"))
+
+
+def guest_linux_run(sha, source, current):
+    """A PR can use verified Linux outputs. Publication always builds its own guest."""
+    inputs = guest_inputs(sha, source)
+    runs = api("actions/workflows/guest-producer.yml/runs?event=pull_request&per_page=30")["workflow_runs"]
+    for run in runs:
+        if run["id"] >= current or run["conclusion"] == "skipped":
+            continue
+        head = run["head_sha"]
+        if not trusted(run, head, None, "pull_request", "guest-producer"):
+            return None
+        prefix = f"actions/runs/{run['id']}"
+        jobs = api(prefix + "/jobs?per_page=100")["jobs"]
+        linux = [job for job in jobs if job["name"] == "Build and test guest on Linux"]
+        if len(linux) != 1:
+            return None
+        job = linux[0]
+        if job["conclusion"] == "skipped":
+            continue
+        if (job["run_id"] != run["id"] or job["head_sha"] != head or job["conclusion"] != "success"
+                or not expected_runner(job, "linux") or guest_inputs(head, source) != inputs
+                or not any(s["name"] == "Build and test exact source" and s["conclusion"] == "success"
+                           for s in job["steps"])):
+            return None
+        assets = api(prefix + "/artifacts?per_page=100")["artifacts"]
+        for name in ("guest-rootfs", "guest-linux-coverage"):
+            valid = [a for a in assets if a["name"] == name and not a["expired"]
+                     and a["workflow_run"]["id"] == run["id"] and a["workflow_run"]["head_sha"] == head
+                     and a["size_in_bytes"] > 0 and re.fullmatch("sha256:[a-f0-9]{64}", a["digest"])]
+            if len(valid) != 1:
+                return None
+        return run["id"]
+    return None
+
+
+def guest_checkpoint():
+    if os.environ["GITHUB_REPOSITORY"] != REPO or os.environ["GITHUB_EVENT_NAME"] != "pull_request":
+        return
+    try:
+        run = guest_linux_run(os.environ["GITHUB_SHA"], os.environ["SOURCE"], int(os.environ["GITHUB_RUN_ID"]))
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
+        print("::warning::Unable to prove the Linux guest inputs. Running the Linux job.")
+        return
+    if run:
+        print(f"Using Linux guest inputs from verified run {run}")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"run={run}", file=output)
+
+
 def main():
     workflow = sys.argv[1]
+    if workflow == "guest":
+        guest_checkpoint()
+        return
     if workflow == "link":
         link_checkpoint()
         return
