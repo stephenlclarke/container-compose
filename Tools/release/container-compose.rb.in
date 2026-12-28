@@ -12,8 +12,11 @@ class ContainerCompose < Formula
 
   def install
     plugin = libexec/"container-plugins/compose"
-    payload = (buildpath/"compose").directory? ? Dir["compose/*"] : Dir["*"]
-    plugin.install payload
+    if (buildpath/"compose").directory?
+      plugin.install Dir["compose/*"]
+    else
+      plugin.install Dir["*"]
+    end
 
     bin.install_symlink plugin/"bin/compose" => "container-compose"
   end

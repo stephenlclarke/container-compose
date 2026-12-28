@@ -233,6 +233,7 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(rc.controller_checks(rc.CONTROLLERS | {b"docs/guides/BUILD.md"}),
                          {"stock", "enhanced", "release"})
         self.assertEqual(rc.controller_checks({b"Tools/release/test_policy.py"}), {"stock", "enhanced"})
+        self.assertEqual(rc.controller_checks({b"Tools/release/container-compose.rb.in"}), {"stock", "enhanced"})
         selected = {"release": 42, "stock": 42}
         with patch.object(rc.subprocess, "run") as run:
             rc.confirm_release(rc.CONTROLLERS, selected)
