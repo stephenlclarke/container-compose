@@ -2046,7 +2046,9 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
                        COMPOSE_SOURCE_DIR=str(ROOT), CONTAINER_SOURCE_DIR=tmp, TAP_DIR=str(tap))
             candidate = root / "candidate/Tools/release"
             candidate.mkdir(parents=True)
-            (candidate / "update-homebrew-formula.py").symlink_to(ROOT / "Tools/release/update-homebrew-formula.py")
+            (candidate / "update-homebrew-formula.py").write_text("raise SystemExit(42)")
+            (tap / "Formula").mkdir()
+            (tap / "Formula/container-compose.rb").write_text('resource "signed-payload" do\nend\n')
             (candidate / TEMPLATE.name).write_text("obsolete candidate recipe")
             env["COMPOSE_SOURCE_DIR"] = str(root / "candidate")
             for current in (True, False):

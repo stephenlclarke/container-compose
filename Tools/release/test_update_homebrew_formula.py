@@ -117,6 +117,7 @@ end
         """The source template must not carry versioned release state."""
         with tempfile.TemporaryDirectory() as directory:
             formula = Path(directory) / "container-compose.rb"
+            formula.write_text('resource "signed-payload" do\n  url "old.tar.gz"\nend\n')
             subprocess.run(
                 [
                     sys.executable,
@@ -147,6 +148,7 @@ end
 
             rendered = formula.read_text(encoding="utf-8")
             self.assertNotIn('  version "', rendered)
+            self.assertNotIn("signed-payload", rendered)
             self.assertIn('assert_match "0.6.68"', rendered)
             self.assertNotIn('version "0.0.0"', rendered)
 
