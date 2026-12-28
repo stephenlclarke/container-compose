@@ -3,3 +3,4 @@ self-hosted-runner:
     - xcode-27
     - container-compose-release
     - container-compose-current
+    - compose-mbp
