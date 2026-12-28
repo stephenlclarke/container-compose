@@ -496,7 +496,7 @@ class CaptureQualitySnapshotTests(unittest.TestCase):
             "- name: Retain active and stable benchmark assets", 1
         )[1].split("\n\n  repair-stable-tap:", 1)[0]
         self.assertIn(
-            "QUALITY_SNAPSHOT_ASSET: ${{ steps.lane.outputs.quality_snapshot_asset }}",
+            "QUALITY_SNAPSHOT_ASSET: ${{ needs.package.outputs.quality_snapshot_asset }}",
             retention_step,
         )
         self.assertIn('--current-asset "${QUALITY_SNAPSHOT_ASSET}"', retention_step)

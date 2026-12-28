@@ -75,22 +75,28 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.script = SCRIPT.read_text(encoding="utf-8")
 
-    def test_package_refuses_non_hosted_or_non_arm64_runners_before_checkout(self) -> None:
+    def test_package_requires_protected_main_on_the_dedicated_mbp_before_checkout(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
         setup = workflow.split("\n  package:\n", 1)[1].split("- name: Verify the release compiler", 1)[0]
-        self.assertIn("runs-on: xcode-27\n", setup)
+        self.assertIn("runs-on: [self-hosted, macOS, ARM64, compose-mbp]", setup)
+        self.assertIn("contents: read", setup)
+        self.assertNotIn("contents: write", setup)
+        self.assertIn("github.ref == 'refs/heads/main' && github.ref_protected", setup)
         self.assertIn("PACKAGING_ENVIRONMENT: ${{ runner.environment }}", setup)
         script = textwrap.dedent(setup.split("run: |\n", 1)[1]).strip()
         for platform, system, arch, accepted in (
-            ("self-hosted", "macOS", "ARM64", False),
+            ("self-hosted", "macOS", "ARM64", True),
+            ("self-hosted", "macOS", "X64", False),
             ("github-hosted", "Linux", "ARM64", False),
             ("github-hosted", "macOS", "X64", False),
-            ("github-hosted", "macOS", "ARM64", True),
+            ("github-hosted", "macOS", "ARM64", False),
         ):
             with self.subTest(platform=platform, system=system, arch=arch), tempfile.TemporaryDirectory() as root:
                 exports = Path(root) / "exports"
                 result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
                                         env={**os.environ, "PACKAGING_ENVIRONMENT": platform,
+                                             "RUNNER_NAME": "container-compose-release-StevesM5Pro",
+                                             "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
                                              "RUNNER_OS": system, "RUNNER_ARCH": arch,
                                              "RUNNER_TEMP": root, "GITHUB_ENV": str(exports)})
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
@@ -2130,7 +2136,7 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
                 "- name: Retain active and stable benchmark assets"
             ) : workflow.index("  repair-stable-tap:")
         ]
-        self.assertIn("steps.lane.outputs.update_tap == 'true'", retention)
+        self.assertIn("needs.package.outputs.update_tap == 'true'", retention)
         self.assertIn(
             "needs.resolve-publish-context.outputs.ref_type == 'branch'", retention
         )
@@ -2573,7 +2579,7 @@ github_cli() {{
             "for component in container-builder-shim container",
             fail_fast,
         )
-        self.assertIn('gh api "repos/${repository}/commits/main"', fail_fast)
+        self.assertIn('gh api "repos/${repository}/git/ref/tags/$tag"', fail_fast)
         self.assertIn(
             "update the stack pin before packaging",
             fail_fast,
@@ -2943,7 +2949,7 @@ github_cli() {{
         self.assertIn('--commit "${PUBLISH_SHA}"', workflow)
         self.assertNotIn('formula_version="current.${short_sha}"', workflow)
         self.assertIn(
-            "FORMULA_VERSION: ${{ steps.lane.outputs.formula_version }}",
+            "FORMULA_VERSION: ${{ needs.package.outputs.formula_version }}",
             workflow,
         )
         self.assertIn('runtime_version="${FORMULA_VERSION}"', workflow)
@@ -3005,7 +3011,7 @@ github_cli() {{
         self.assertIn("Attest exact Current VM-init authority", workflow)
         self.assertIn("Upload exact Current VM-init workflow artifact", workflow)
         self.assertIn(
-            '"${{ steps.current-init-image.outputs.local_asset }}"', workflow
+            '"${{ runner.temp }}/${{ needs.package.outputs.guest }}"', workflow
         )
         self.assertIn('--current-asset "${CURRENT_INIT_ASSET}"', workflow)
         self.assertIn('--current-asset "${CURRENT_INIT_ASSET}.sha256"', workflow)
@@ -4217,14 +4223,19 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn('cat "$archive.sha256"', recovery)
         self.assertIn('gh attestation verify "$archive"', recovery)
         self.assertIn('--source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners', recovery)
-        for name in ("Build release package", "Attest release package", "Upload workflow artifact"):
+        publisher = package.split("  publish:\n", 1)[1].split("  repair-stable-tap:", 1)[0]
+        self.assertIn("runs-on: ubuntu-24.04", publisher)
+        self.assertIn("if: needs.package.outputs.reused != 'true'", publisher)
+        self.assertLess(publisher.index('shasum -a 256 -c -'), publisher.index('Attest release package'))
+        self.assertNotIn('DEVELOPER_ID_APPLICATION_P12', publisher)
+        for name in ("Build release package", "Upload workflow artifact"):
             self.assertIn(f"- name: {name}\n        if: steps.recovered-package.outputs.reused != 'true'", package)
         self.assertIn("- name: Verify Developer ID signed release archives\n        shell: bash", package)
 
     def test_package_build_uses_manifest_paths_without_swiftpm_edits(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
         package_build = workflow[
-            workflow.index("- name: Verify containerization dependency ref") : workflow.index(
+            workflow.index("- name: Resolve container ref") : workflow.index(
                 "- name: Build release package"
             )
         ]
@@ -4879,11 +4890,11 @@ formula_digest="sha256:${DIGEST}"
 
         self.assertIn("- name: Attest stable release authority", workflow)
         self.assertIn(
-            "subject-path: ${{ steps.authority-bundle.outputs.local_asset }}",
+            "subject-path: ${{ runner.temp }}/${{ needs.package.outputs.authority }}",
             workflow,
         )
         self.assertIn(
-            '"${{ steps.authority-bundle.outputs.local_asset }}.sha256"',
+            '"${{ runner.temp }}/${{ needs.package.outputs.authority }}.sha256"',
             workflow,
         )
         self.assertIn('"stable-release-authority.tar.gz"', retention)
@@ -5873,11 +5884,11 @@ formula_digest="sha256:${DIGEST}"
     ) -> None:
         workflow = STABLE_GATE_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn(
-            "runs-on: xcode-27",
+            "runs-on: [self-hosted, macOS, ARM64, compose-mbp]",
             workflow,
         )
-        self.assertIn('[[ "$RUNNER_ENVIRONMENT" == github-hosted', workflow)
-        self.assertNotIn("self-hosted", workflow)
+        self.assertIn('[[ "$RUNNER_NAME" == container-compose-release-StevesM5Pro', workflow)
+        self.assertIn("github.ref == 'refs/heads/main' && github.ref_protected", workflow)
         self.assertIn("stable tag %s is not GitHub-verified", workflow)
         self.assertIn(
             "stable release control must run from the exact current main revision",
@@ -5937,7 +5948,7 @@ formula_digest="sha256:${DIGEST}"
             workflow,
         )
         self.assertIn("git -C homebrew-tap rev-parse HEAD", workflow)
-        self.assertIn("Verify hosted stable toolchain", workflow)
+        self.assertIn("Verify the protected stable runner and toolchain", workflow)
         self.assertNotIn("Select supported Bash 5 runtime", workflow)
         self.assertNotIn("brew install bash", workflow)
         self.assertIn("working-directory: container-compose", workflow)

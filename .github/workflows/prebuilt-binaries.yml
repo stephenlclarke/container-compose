@@ -670,7 +670,9 @@ jobs:
                   $stack[0].components["container-builder-shim"] as $pin |
                   .source == {repository:$pin.repository,ref:$pin.ref} and .image == $pin.image'
             else
-              main_ref="$(gh api "repos/${repository}/commits/main" --jq '.sha')"
+              tag=$(jq -er '.components.container.runtimeRelease.tag' Tools/release/stack-refs.json)
+              [[ "$repository" == stephenlclarke/container && "$tag" =~ ^homebrew-main-[0-9]+-[0-9a-f]{12}$ ]]
+              main_ref="$(gh api "repos/${repository}/git/ref/tags/$tag" --jq '.object.sha')"
             fi
             if [[ ! "${pinned_ref}" =~ ^[0-9a-f]{40}$ ||
                   ! "${main_ref}" =~ ^[0-9a-f]{40}$ ||
@@ -811,6 +813,20 @@ jobs:
           fetch-depth: 1
           ref: ${{ steps.container-source.outputs.ref }}
 
+      - name: Check the source of a reused Container SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          lock=container-compose/Tools/static-sdk/sdk.lock.json
+          built="$(jq -r '.layers.container.builtFrom // empty' "$lock")"
+          if [[ -n "$built" ]]; then
+            [[ "$built" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$(git -C container rev-parse HEAD)" == "$(jq -er '.layers.container.target' "$lock")" ]]
+            [[ "$(git -C container rev-parse HEAD:Sources)" == "$(jq -er '.layers.container.sourcesTree' "$lock")" ]]
+            git -C container fetch --no-tags --depth=1 origin "$built"
+            git -C container diff --exit-code "$built" HEAD -- Sources Package.swift Package.resolved LICENSE NOTICE.md
+          fi
+
       - name: Checkout Homebrew distribution controls
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -867,24 +883,57 @@ jobs:
       !cancelled() &&
       needs.resolve-publish-context.outputs.publish == 'true' &&
       needs.resolve-publish-context.outputs.repair_tap != 'true' &&
-      needs.release-preflight.result == 'success'
-    # Signing and packaging target the native macOS/ARM64 runtime. Live demo
-    # recording is deliberately handled by its own recoverable workflow.
-    runs-on: xcode-27
+      needs.release-preflight.result == 'success' &&
+      github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: [self-hosted, macOS, ARM64, compose-mbp]
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      attestations: read
+    outputs:
+      container_ref: ${{ steps.container-ref.outputs.ref }}
+      compose_version: ${{ steps.lane.outputs.compose_version }}
+      container_compose_formula: ${{ steps.lane.outputs.container_compose_formula }}
+      container_formula: ${{ steps.lane.outputs.container_formula }}
+      container_formula_class: ${{ steps.lane.outputs.container_formula_class }}
+      formula: ${{ steps.lane.outputs.formula }}
+      formula_class: ${{ steps.lane.outputs.formula_class }}
+      formula_version: ${{ steps.lane.outputs.formula_version }}
+      highlights_asset: ${{ steps.lane.outputs.highlights_asset }}
+      package_lane: ${{ steps.lane.outputs.package_lane }}
+      quality_snapshot_asset: ${{ steps.lane.outputs.quality_snapshot_asset }}
+      release_label: ${{ steps.lane.outputs.release_label }}
+      release_latest: ${{ steps.lane.outputs.release_latest }}
+      release_prerelease: ${{ steps.lane.outputs.release_prerelease }}
+      release_tag: ${{ steps.lane.outputs.release_tag }}
+      release_title: ${{ steps.lane.outputs.release_title }}
+      runtime_formula: ${{ steps.lane.outputs.runtime_formula }}
+      update_tap: ${{ steps.lane.outputs.update_tap }}
+      container_builder_shim_ref: ${{ steps.stack-refs.outputs.container_builder_shim_ref }}
+      containerization_ref: ${{ steps.stack-refs.outputs.containerization_ref }}
+      plugin: ${{ steps.lane.outputs.asset }}
+      runtime: ${{ steps.runtime-package.outputs.asset }}
+      runtime_version: ${{ steps.runtime-package.outputs.version }}
+      guest: ${{ steps.current-init-image.outputs.asset }}
+      authority: ${{ steps.authority-bundle.outputs.asset }}
+      signed: ${{ steps.seal.outputs.checksums }}
+      reused: ${{ steps.recovered-package.outputs.reused }}
     timeout-minutes: 120
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
       CONTAINER_COMPOSE_BUILD_PROFILE: enhanced
       GOTOOLCHAIN: local
     steps:
-      - name: Require hosted Apple Silicon for packaging
+      - name: Require the dedicated MBP for packaging
         env:
           PACKAGING_ENVIRONMENT: ${{ runner.environment }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${PACKAGING_ENVIRONMENT}" != github-hosted || "${RUNNER_OS}" != macOS || "${RUNNER_ARCH}" != ARM64 ]]; then
-            printf 'Packaging requires a GitHub-hosted Apple Silicon Mac.\n' >&2
+          if [[ "${PACKAGING_ENVIRONMENT}" != self-hosted || "$RUNNER_NAME" != container-compose-release-StevesM5Pro ||
+                "$GITHUB_REF" != refs/heads/main || "$GITHUB_REF_PROTECTED" != true || "${RUNNER_OS}" != macOS || "${RUNNER_ARCH}" != ARM64 ]]; then
+            printf 'Packaging requires protected main on the dedicated Apple Silicon Mac.\n' >&2
             exit 1
           fi
           staging="$(mktemp -d "${RUNNER_TEMP}/compose-release.XXXXXXXX")"
@@ -1100,68 +1149,6 @@ jobs:
             exit 1
           fi
           printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout container-builder-shim dependency
-        if: steps.stack-refs.outputs.container_builder_shim_ref != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: stephenlclarke/container-builder-shim
-          path: container-builder-shim
-          fetch-depth: 0
-          ref: ${{ steps.stack-refs.outputs.container_builder_shim_ref }}
-
-      - name: Checkout containerization dependency
-        if: steps.stack-refs.outputs.containerization_ref != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: stephenlclarke/containerization
-          path: containerization
-          fetch-depth: 0
-          ref: ${{ steps.stack-refs.outputs.containerization_ref }}
-
-      - name: Checkout container dependency
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: stephenlclarke/container
-          path: container
-          fetch-depth: 0
-          ref: ${{ steps.container-ref.outputs.ref }}
-
-      - name: Verify container-builder-shim dependency ref
-        if: steps.stack-refs.outputs.container_builder_shim_ref != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          actual="$(git -C container-builder-shim rev-parse HEAD)"
-          expected="${{ steps.stack-refs.outputs.container_builder_shim_ref }}"
-          if [[ "${actual}" != "${expected}" ]]; then
-            printf 'container-builder-shim checkout mismatch: expected %s, got %s\n' \
-              "${expected}" "${actual}" >&2
-            exit 1
-          fi
-
-      - name: Verify container dependency ref
-        shell: bash
-        run: |
-          set -euo pipefail
-          actual="$(git -C container rev-parse HEAD)"
-          expected="${{ steps.container-ref.outputs.ref }}"
-          if [[ "$actual" != "$expected" ]]; then
-            printf 'container checkout mismatch: expected %s, got %s\n' "$expected" "$actual" >&2
-            exit 1
-          fi
-
-      - name: Verify containerization dependency ref
-        if: steps.stack-refs.outputs.containerization_ref != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          actual="$(git -C containerization rev-parse HEAD)"
-          expected="${{ steps.stack-refs.outputs.containerization_ref }}"
-          if [[ "$actual" != "$expected" ]]; then
-            printf 'containerization checkout mismatch: expected %s, got %s\n' "$expected" "$actual" >&2
-            exit 1
-          fi
 
       - name: Require the hosted release authority
         id: stable-authority
@@ -1601,6 +1588,7 @@ jobs:
           esac
 
           runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"
+          CONTAINER_ARCHIVE_CACHE="$HOME/Library/Caches/container-compose/runtime" \
           bash container-compose/Tools/release/fetch-container-runtime-release.sh \
             container-compose/Tools/release/stack-refs.json "$runtime_local_asset" container-compose/Package.resolved
           python3 container-compose/Tools/release/write-sha256-sidecar.py "${runtime_local_asset}"
@@ -1758,28 +1746,22 @@ jobs:
           rm -f "${DEVELOPER_ID_KEYCHAIN}" "${DEVELOPER_ID_ORIGINAL_KEYCHAINS}"
           exit "${restore_status}"
 
-      - name: Attest release package
-        if: steps.recovered-package.outputs.reused != 'true'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/${{ steps.lane.outputs.asset }}
-
-      - name: Attest matched runtime package
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ steps.runtime-package.outputs.local_asset }}
-
-      - name: Attest exact Current VM-init authority
-        if: needs.resolve-publish-context.outputs.ref_type == 'branch'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ steps.current-init-image.outputs.local_asset }}
-
-      - name: Attest stable release authority
-        if: needs.resolve-publish-context.outputs.ref_type == 'tag'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ steps.authority-bundle.outputs.local_asset }}
+      - name: Seal the verified release files for the publisher
+        id: seal
+        env:
+          ASSET: ${{ steps.lane.outputs.asset }}
+          RUNTIME: ${{ steps.runtime-package.outputs.asset }}
+          AUX: ${{ steps.current-init-image.outputs.asset || steps.authority-bundle.outputs.asset }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          : "${ASSET:?}" "${RUNTIME:?}" "${AUX:?}"
+          {
+            echo 'checksums<<END'
+            shasum -a 256 "$ASSET" "$RUNTIME" "$AUX" "$ASSET.sha256" "$RUNTIME.sha256" "$AUX.sha256"
+            echo END
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload workflow artifact
         if: steps.recovered-package.outputs.reused != 'true'
@@ -1810,6 +1792,147 @@ jobs:
             ${{ steps.current-init-image.outputs.local_asset }}
             ${{ steps.current-init-image.outputs.local_asset }}.sha256
 
+      - name: Upload stable authority and checksum
+        if: needs.resolve-publish-context.outputs.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          overwrite: true
+          name: stable-release-authority.tar.gz
+          if-no-files-found: error
+          path: |
+            ${{ steps.authority-bundle.outputs.local_asset }}
+            ${{ steps.authority-bundle.outputs.local_asset }}.sha256
+
+  # Keep GitHub-hosted provenance and publication rights off the signing Mac.
+  publish:
+    name: Attest and publish the verified packages
+    needs: [resolve-publish-context, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Download only this run's sealed packages
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          path: ${{ runner.temp }}/sealed
+          merge-multiple: true
+
+      - name: Check every transferred byte before attestation
+        env:
+          CHECKSUMS: ${{ needs.package.outputs.signed }}
+          PLUGIN: ${{ needs.package.outputs.plugin }}
+          RUNTIME: ${{ needs.package.outputs.runtime }}
+          AUX: ${{ needs.package.outputs.guest || needs.package.outputs.authority }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/sealed"
+          [[ "$(wc -l <<< "$CHECKSUMS")" == 6 ]]
+          shasum -a 256 -c - <<< "$CHECKSUMS"
+          for file in "$PLUGIN" "$RUNTIME" "$AUX"; do
+            [[ "$file" =~ ^[a-zA-Z0-9._-]+$ ]]
+            shasum -a 256 -c "$file.sha256"
+            mv "$file" "$file.sha256" "$RUNNER_TEMP/"
+          done
+          echo "CONTAINER_FAMILY_RETAINED_ROOT=$(mktemp -d "$RUNNER_TEMP/compose-release.XXXXXXXX")" >> "$GITHUB_ENV"
+
+      - name: Attest release package
+        if: needs.package.outputs.reused != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/${{ needs.package.outputs.plugin }}
+
+      - name: Attest matched runtime package
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/${{ needs.package.outputs.runtime }}
+
+      - name: Attest exact Current VM-init authority
+        if: needs.resolve-publish-context.outputs.ref_type == 'branch'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/${{ needs.package.outputs.guest }}
+
+      - name: Attest stable release authority
+        if: needs.resolve-publish-context.outputs.ref_type == 'tag'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/${{ needs.package.outputs.authority }}
+
+      - name: Checkout container-compose
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: container-compose
+          fetch-depth: 0
+          ref: ${{ needs.resolve-publish-context.outputs.checkout_ref }}
+          token: ${{ github.token }}
+
+      - name: Verify the publication checkout
+        env:
+          PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
+        run: test "$(git -C container-compose rev-parse HEAD)" = "$PUBLISH_SHA"
+
+      - name: Checkout container-builder-shim dependency
+        if: needs.package.outputs.container_builder_shim_ref != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: stephenlclarke/container-builder-shim
+          path: container-builder-shim
+          fetch-depth: 0
+          ref: ${{ needs.package.outputs.container_builder_shim_ref }}
+
+      - name: Checkout containerization dependency
+        if: needs.package.outputs.containerization_ref != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: stephenlclarke/containerization
+          path: containerization
+          fetch-depth: 0
+          ref: ${{ needs.package.outputs.containerization_ref }}
+
+      - name: Checkout container dependency
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: stephenlclarke/container
+          path: container
+          fetch-depth: 0
+          ref: ${{ needs.package.outputs.container_ref }}
+
+      - name: Verify container-builder-shim dependency ref
+        if: needs.package.outputs.container_builder_shim_ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git -C container-builder-shim rev-parse HEAD)"
+          expected="${{ needs.package.outputs.container_builder_shim_ref }}"
+          if [[ "${actual}" != "${expected}" ]]; then
+            printf 'container-builder-shim checkout mismatch: expected %s, got %s\n' \
+              "${expected}" "${actual}" >&2
+            exit 1
+          fi
+
+      - name: Verify container dependency ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git -C container rev-parse HEAD)"
+          expected="${{ needs.package.outputs.container_ref }}"
+          if [[ "$actual" != "$expected" ]]; then
+            printf 'container checkout mismatch: expected %s, got %s\n' "$expected" "$actual" >&2
+            exit 1
+          fi
+
+      - name: Verify containerization dependency ref
+        if: needs.package.outputs.containerization_ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git -C containerization rev-parse HEAD)"
+          expected="${{ needs.package.outputs.containerization_ref }}"
+          if [[ "$actual" != "$expected" ]]; then
+            printf 'containerization checkout mismatch: expected %s, got %s\n' "$expected" "$actual" >&2
+            exit 1
+          fi
+
       - name: Verify current source is still latest
         id: current-freshness
         env:
@@ -1837,7 +1960,7 @@ jobs:
               pinned_ref="$(jq -er --arg component "${component}" \
                 '.components[$component].ref' \
                 container-compose/Tools/release/stack-refs.json)"
-              authority=refs/heads/main
+              authority="refs/tags/$(jq -er '.components.container.runtimeRelease.tag' container-compose/Tools/release/stack-refs.json)"
               if [[ "$component" == containerization ]]; then
                 authority="refs/tags/guest-runtime-$pinned_ref"
               elif [[ "$component" == container-builder-shim ]]; then
@@ -1886,15 +2009,15 @@ jobs:
         if: steps.current-freshness.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          ASSET: ${{ steps.lane.outputs.asset }}
-          COMPOSE_VERSION: ${{ steps.lane.outputs.compose_version }}
-          RELEASE_TAG: ${{ steps.lane.outputs.release_tag }}
-          RELEASE_TITLE: ${{ steps.lane.outputs.release_title }}
-          RELEASE_LABEL: ${{ steps.lane.outputs.release_label }}
-          RELEASE_LATEST: ${{ steps.lane.outputs.release_latest }}
-          RELEASE_PRERELEASE: ${{ steps.lane.outputs.release_prerelease }}
-          HIGHLIGHTS_ASSET: ${{ steps.lane.outputs.highlights_asset }}
-          QUALITY_SNAPSHOT_ASSET: ${{ steps.lane.outputs.quality_snapshot_asset }}
+          ASSET: ${{ needs.package.outputs.plugin }}
+          COMPOSE_VERSION: ${{ needs.package.outputs.compose_version }}
+          RELEASE_TAG: ${{ needs.package.outputs.release_tag }}
+          RELEASE_TITLE: ${{ needs.package.outputs.release_title }}
+          RELEASE_LABEL: ${{ needs.package.outputs.release_label }}
+          RELEASE_LATEST: ${{ needs.package.outputs.release_latest }}
+          RELEASE_PRERELEASE: ${{ needs.package.outputs.release_prerelease }}
+          HIGHLIGHTS_ASSET: ${{ needs.package.outputs.highlights_asset }}
+          QUALITY_SNAPSHOT_ASSET: ${{ needs.package.outputs.quality_snapshot_asset }}
           PUBLISH_REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
           PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
         shell: bash
@@ -1914,10 +2037,10 @@ jobs:
               --root "${retained_root}" --version "${COMPOSE_VERSION}" \
               --asset "${RUNNER_TEMP}/${ASSET}" \
               --asset "${RUNNER_TEMP}/${ASSET}.sha256" \
-              --asset "${{ steps.runtime-package.outputs.local_asset }}" \
-              --asset "${{ steps.runtime-package.outputs.local_asset }}.sha256" \
-              --asset "${{ steps.authority-bundle.outputs.local_asset }}" \
-              --asset "${{ steps.authority-bundle.outputs.local_asset }}.sha256" \
+              --asset "${{ runner.temp }}/${{ needs.package.outputs.runtime }}" \
+              --asset "${{ runner.temp }}/${{ needs.package.outputs.runtime }}.sha256" \
+              --asset "${{ runner.temp }}/${{ needs.package.outputs.authority }}" \
+              --asset "${{ runner.temp }}/${{ needs.package.outputs.authority }}.sha256" \
               --asset "${highlights}" --asset "${quality_snapshot_svg}"
             materialize_status=$?
             set -e
@@ -1930,24 +2053,24 @@ jobs:
             fi
           fi
           sha256="$(shasum -a 256 "${RUNNER_TEMP}/${ASSET}" | awk '{print $1}')"
-          runtime_sha256="$(shasum -a 256 "${{ steps.runtime-package.outputs.local_asset }}" | awk '{print $1}')"
+          runtime_sha256="$(shasum -a 256 "${{ runner.temp }}/${{ needs.package.outputs.runtime }}" | awk '{print $1}')"
           if [[ "$runtime_sha256" != "$(jq -er '.components.container.runtimeRelease.sha256' Tools/release/stack-refs.json)" ]]; then
             printf 'Staged runtime is not the reviewed producer archive.\n' >&2
             exit 1
           fi
           printf '%s\n%s\n' \
-            "${{ steps.runtime-package.outputs.local_asset }}" \
-            "${{ steps.runtime-package.outputs.local_asset }}.sha256" > "${extra_assets}"
+            "${{ runner.temp }}/${{ needs.package.outputs.runtime }}" \
+            "${{ runner.temp }}/${{ needs.package.outputs.runtime }}.sha256" > "${extra_assets}"
           if [[ "${PUBLISH_REF_TYPE}" == "tag" ]]; then
             printf '%s\n%s\n' \
-              "${{ steps.authority-bundle.outputs.local_asset }}" \
-              "${{ steps.authority-bundle.outputs.local_asset }}.sha256" \
+              "${{ runner.temp }}/${{ needs.package.outputs.authority }}" \
+              "${{ runner.temp }}/${{ needs.package.outputs.authority }}.sha256" \
               >> "${extra_assets}"
           fi
           if [[ "${PUBLISH_REF_TYPE}" == "branch" ]]; then
             printf '%s\n%s\n' \
-              "${{ steps.current-init-image.outputs.local_asset }}" \
-              "${{ steps.current-init-image.outputs.local_asset }}.sha256" \
+              "${{ runner.temp }}/${{ needs.package.outputs.guest }}" \
+              "${{ runner.temp }}/${{ needs.package.outputs.guest }}.sha256" \
               >> "${extra_assets}"
           fi
           git fetch --force --tags origin
@@ -1961,7 +2084,7 @@ jobs:
             --compose-version "${COMPOSE_VERSION}"
             --asset "${ASSET}"
             --asset-sha "${sha256}"
-            --runtime-asset "${{ steps.runtime-package.outputs.asset }}"
+            --runtime-asset "${{ needs.package.outputs.runtime }}"
             --runtime-asset-sha "${runtime_sha256}"
             --head "${PUBLISH_SHA}"
             --release-repo "${GITHUB_REPOSITORY}"
@@ -2023,10 +2146,10 @@ jobs:
               --root "${retained_root}" --version "${COMPOSE_VERSION}" \
               --asset "${RUNNER_TEMP}/${ASSET}" \
               --asset "${RUNNER_TEMP}/${ASSET}.sha256" \
-              --asset "${{ steps.runtime-package.outputs.local_asset }}" \
-              --asset "${{ steps.runtime-package.outputs.local_asset }}.sha256" \
-              --asset "${{ steps.authority-bundle.outputs.local_asset }}" \
-              --asset "${{ steps.authority-bundle.outputs.local_asset }}.sha256" \
+              --asset "${{ runner.temp }}/${{ needs.package.outputs.runtime }}" \
+              --asset "${{ runner.temp }}/${{ needs.package.outputs.runtime }}.sha256" \
+              --asset "${{ runner.temp }}/${{ needs.package.outputs.authority }}" \
+              --asset "${{ runner.temp }}/${{ needs.package.outputs.authority }}.sha256" \
               --asset "${highlights}" --asset "${quality_snapshot_svg}"
             retained_complete_manifest="${retained_root}/release/releases/${COMPOSE_VERSION}/assets.json"
           fi
@@ -2056,7 +2179,7 @@ jobs:
             ../release-tools/Tools/release/publish-github-release.sh
 
       - name: Checkout Homebrew tap
-        if: steps.current-freshness.outputs.publish == 'true' && steps.lane.outputs.update_tap == 'true'
+        if: steps.current-freshness.outputs.publish == 'true' && needs.package.outputs.update_tap == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: stephenlclarke/homebrew-tap
@@ -2064,24 +2187,24 @@ jobs:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
 
       - name: Render matched Homebrew stack formulae
-        if: steps.current-freshness.outputs.publish == 'true' && steps.lane.outputs.update_tap == 'true'
+        if: steps.current-freshness.outputs.publish == 'true' && needs.package.outputs.update_tap == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_REPOSITORY: ${{ github.repository }}
-          RELEASE_TAG: ${{ steps.lane.outputs.release_tag }}
-          RELEASE_PRERELEASE: ${{ steps.lane.outputs.release_prerelease }}
-          RELEASE_LABEL: ${{ steps.lane.outputs.release_label }}
-          ASSET: ${{ steps.lane.outputs.asset }}
-          FORMULA: ${{ steps.lane.outputs.formula }}
-          FORMULA_CLASS: ${{ steps.lane.outputs.formula_class }}
-          FORMULA_VERSION: ${{ steps.lane.outputs.formula_version }}
-          PLUGIN_VERSION: ${{ steps.lane.outputs.compose_version }}
-          RUNTIME_FORMULA: ${{ steps.lane.outputs.runtime_formula }}
-          CONTAINER_FORMULA: ${{ steps.lane.outputs.container_formula }}
-          CONTAINER_FORMULA_CLASS: ${{ steps.lane.outputs.container_formula_class }}
-          CONTAINER_COMPOSE_FORMULA: ${{ steps.lane.outputs.container_compose_formula }}
-          RUNTIME_ASSET: ${{ steps.runtime-package.outputs.asset }}
-          RUNTIME_VERSION: ${{ steps.runtime-package.outputs.version }}
+          RELEASE_TAG: ${{ needs.package.outputs.release_tag }}
+          RELEASE_PRERELEASE: ${{ needs.package.outputs.release_prerelease }}
+          RELEASE_LABEL: ${{ needs.package.outputs.release_label }}
+          ASSET: ${{ needs.package.outputs.plugin }}
+          FORMULA: ${{ needs.package.outputs.formula }}
+          FORMULA_CLASS: ${{ needs.package.outputs.formula_class }}
+          FORMULA_VERSION: ${{ needs.package.outputs.formula_version }}
+          PLUGIN_VERSION: ${{ needs.package.outputs.compose_version }}
+          RUNTIME_FORMULA: ${{ needs.package.outputs.runtime_formula }}
+          CONTAINER_FORMULA: ${{ needs.package.outputs.container_formula }}
+          CONTAINER_FORMULA_CLASS: ${{ needs.package.outputs.container_formula_class }}
+          CONTAINER_COMPOSE_FORMULA: ${{ needs.package.outputs.container_compose_formula }}
+          RUNTIME_ASSET: ${{ needs.package.outputs.runtime }}
+          RUNTIME_VERSION: ${{ needs.package.outputs.runtime_version }}
           COMPOSE_SOURCE_DIR: container-compose
           CONTAINER_SOURCE_DIR: container
           TAP_DIR: homebrew-tap
@@ -2089,18 +2212,18 @@ jobs:
         run: release-tools/Tools/release/render-homebrew-stack-formulae.sh
 
       - name: Commit atomic Homebrew stack update
-        if: steps.current-freshness.outputs.publish == 'true' && steps.lane.outputs.update_tap == 'true'
+        if: steps.current-freshness.outputs.publish == 'true' && needs.package.outputs.update_tap == 'true'
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         shell: bash
         working-directory: homebrew-tap
         run: |
           set -euo pipefail
-          compose_formula="${{ steps.lane.outputs.formula }}"
-          container_formula="${{ steps.lane.outputs.container_formula }}"
+          compose_formula="${{ needs.package.outputs.formula }}"
+          container_formula="${{ needs.package.outputs.container_formula }}"
           if [[ -z "$(git status --porcelain -- "Formula/${compose_formula}" "Formula/${container_formula}")" ]]; then
             printf 'Homebrew tap formulae already point at the matched %s stack.\n' \
-              "${{ steps.lane.outputs.package_lane }}"
+              "${{ needs.package.outputs.package_lane }}"
             exit 0
           fi
 
@@ -2108,22 +2231,22 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "Formula/${compose_formula}" "Formula/${container_formula}"
-          git commit -m "chore(homebrew): update ${{ steps.lane.outputs.package_lane }} stack ${{ steps.lane.outputs.compose_version }}"
+          git commit -m "chore(homebrew): update ${{ needs.package.outputs.package_lane }} stack ${{ needs.package.outputs.compose_version }}"
           git push
 
       - name: Publish Current build release
         if: steps.current-freshness.outputs.publish == 'true' && needs.resolve-publish-context.outputs.ref_type == 'branch'
         env:
           GH_TOKEN: ${{ github.token }}
-          ASSET: ${{ steps.lane.outputs.asset }}
-          RELEASE_TAG: ${{ steps.lane.outputs.release_tag }}
-          RELEASE_TITLE: ${{ steps.lane.outputs.release_title }}
-          RELEASE_LATEST: ${{ steps.lane.outputs.release_latest }}
-          RELEASE_PRERELEASE: ${{ steps.lane.outputs.release_prerelease }}
+          ASSET: ${{ needs.package.outputs.plugin }}
+          RELEASE_TAG: ${{ needs.package.outputs.release_tag }}
+          RELEASE_TITLE: ${{ needs.package.outputs.release_title }}
+          RELEASE_LATEST: ${{ needs.package.outputs.release_latest }}
+          RELEASE_PRERELEASE: ${{ needs.package.outputs.release_prerelease }}
           PUBLISH_REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
           PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
-          HIGHLIGHTS_ASSET: ${{ steps.lane.outputs.highlights_asset }}
-          QUALITY_SNAPSHOT_ASSET: ${{ steps.lane.outputs.quality_snapshot_asset }}
+          HIGHLIGHTS_ASSET: ${{ needs.package.outputs.highlights_asset }}
+          QUALITY_SNAPSHOT_ASSET: ${{ needs.package.outputs.quality_snapshot_asset }}
         shell: bash
         working-directory: container-compose
         run: |
@@ -2164,15 +2287,15 @@ jobs:
         if: >
           steps.current-freshness.outputs.publish == 'true' &&
           (needs.resolve-publish-context.outputs.ref_type == 'branch' ||
-           steps.lane.outputs.update_tap == 'true')
+           needs.package.outputs.update_tap == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISH_REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
-          ASSET: ${{ steps.lane.outputs.asset }}
-          RUNTIME_ASSET: ${{ steps.runtime-package.outputs.asset }}
-          CURRENT_INIT_ASSET: ${{ steps.current-init-image.outputs.asset }}
-          HIGHLIGHTS_ASSET: ${{ steps.lane.outputs.highlights_asset }}
-          QUALITY_SNAPSHOT_ASSET: ${{ steps.lane.outputs.quality_snapshot_asset }}
+          ASSET: ${{ needs.package.outputs.plugin }}
+          RUNTIME_ASSET: ${{ needs.package.outputs.runtime }}
+          CURRENT_INIT_ASSET: ${{ needs.package.outputs.guest }}
+          HIGHLIGHTS_ASSET: ${{ needs.package.outputs.highlights_asset }}
+          QUALITY_SNAPSHOT_ASSET: ${{ needs.package.outputs.quality_snapshot_asset }}
         shell: bash
         working-directory: container-compose
         run: |
@@ -2209,21 +2332,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PUBLISH_REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
           PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
-          RELEASE_TAG: ${{ steps.lane.outputs.release_tag }}
-          RELEASE_PRERELEASE: ${{ steps.lane.outputs.release_prerelease }}
-          UPDATE_TAP: ${{ steps.lane.outputs.update_tap }}
-          ASSET: ${{ steps.lane.outputs.asset }}
-          RUNTIME_LOCAL_ASSET: ${{ steps.runtime-package.outputs.local_asset }}
-          CURRENT_INIT_LOCAL_ASSET: ${{ steps.current-init-image.outputs.local_asset }}
-          AUTHORITY_LOCAL_ASSET: ${{ steps.authority-bundle.outputs.local_asset }}
-          HIGHLIGHTS_ASSET: ${{ steps.lane.outputs.highlights_asset }}
-          QUALITY_SNAPSHOT_ASSET: ${{ steps.lane.outputs.quality_snapshot_asset }}
-          COMPOSE_FORMULA: ${{ steps.lane.outputs.formula }}
-          CONTAINER_FORMULA: ${{ steps.lane.outputs.container_formula }}
+          RELEASE_TAG: ${{ needs.package.outputs.release_tag }}
+          RELEASE_PRERELEASE: ${{ needs.package.outputs.release_prerelease }}
+          UPDATE_TAP: ${{ needs.package.outputs.update_tap }}
+          ASSET: ${{ needs.package.outputs.plugin }}
+          RUNTIME_LOCAL_ASSET: ${{ runner.temp }}/${{ needs.package.outputs.runtime }}
+          CURRENT_INIT_LOCAL_ASSET: ${{ runner.temp }}/${{ needs.package.outputs.guest }}
+          AUTHORITY_LOCAL_ASSET: ${{ runner.temp }}/${{ needs.package.outputs.authority }}
+          HIGHLIGHTS_ASSET: ${{ needs.package.outputs.highlights_asset }}
+          QUALITY_SNAPSHOT_ASSET: ${{ needs.package.outputs.quality_snapshot_asset }}
+          COMPOSE_FORMULA: ${{ needs.package.outputs.formula }}
+          CONTAINER_FORMULA: ${{ needs.package.outputs.container_formula }}
           RELEASE_CONTROL_SHA: ${{ github.sha }}
-          BUILDER_REF: ${{ steps.stack-refs.outputs.container_builder_shim_ref }}
-          CONTAINERIZATION_REF: ${{ steps.stack-refs.outputs.containerization_ref }}
-          CONTAINER_REF: ${{ steps.container-ref.outputs.ref }}
+          BUILDER_REF: ${{ needs.package.outputs.container_builder_shim_ref }}
+          CONTAINERIZATION_REF: ${{ needs.package.outputs.containerization_ref }}
+          CONTAINER_REF: ${{ needs.package.outputs.container_ref }}
         shell: bash
         run: |
           set -euo pipefail
@@ -2277,7 +2400,7 @@ jobs:
               expected="$(jq -er --arg component "${component}" \
                 '.components[$component].ref' \
                 container-compose/Tools/release/stack-refs.json)"
-              authority=refs/heads/main
+              authority="refs/tags/$(jq -er '.components.container.runtimeRelease.tag' container-compose/Tools/release/stack-refs.json)"
               if [[ "$component" == containerization ]]; then
                 authority="refs/tags/guest-runtime-$expected"
               elif [[ "$component" == container-builder-shim ]]; then
