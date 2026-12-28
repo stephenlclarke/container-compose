@@ -116,6 +116,10 @@ class VerifyCurrentReleaseReadinessTests(unittest.TestCase):
                        dict(files=[]), dict(commits=[dict(sha=self.sha)]),
                        dict(files=[dict(filename="Tools/ci/reuse_checks.py", status="renamed")])):
             self.assertFalse(self.module.same_package(dict(compare, **change), self.sha, head))
+        for path in (".github/workflows/ci.yml", ".github/workflows/guest-producer.yml",
+                     "Tools/ci/test_release_stage_git_history.py"):
+            item = dict(filename=path, status="modified")
+            self.assertTrue(self.module.same_package(dict(compare, files=[item]), self.sha, head))
         for path in ("Sources/A.swift", "Package.resolved", "Tools/release/stack-refs.json",
                      "Tools/release/package.sh", "Makefile", "unknown"):
             item = dict(filename=path, status="modified")

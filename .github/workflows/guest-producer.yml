@@ -37,6 +37,7 @@ on:
         default: false
 
 permissions:
+  actions: read
   contents: read
 
 env:
@@ -55,8 +56,11 @@ jobs:
     if: >-
       github.repository == 'stephenlclarke/container-compose' &&
       github.actor == 'stephenlclarke' && github.triggering_actor == 'stephenlclarke' &&
-      (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected) ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login == 'stephenlclarke'))
     outputs:
+      linux_run: ${{ steps.reuse.outputs.run }}
       image: ${{ steps.source.outputs.image }}
       sha: ${{ steps.source.outputs.sha }}
     steps:
@@ -83,6 +87,17 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           printf 'sha=%s\nimage=swift:%s-noble\n' "$SOURCE" "$version" >> "$GITHUB_OUTPUT"
 
+      - name: Look for verified Linux guest inputs
+        id: reuse
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ steps.source.outputs.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/contents/Tools/ci/reuse_checks.py?ref=$GITHUB_SHA" \
+            -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/reuse_checks.py"
+          python3 -I "$RUNNER_TEMP/reuse_checks.py" guest
+
       - name: Check unattended publication prerequisites
         if: inputs.publish
         env:
@@ -101,6 +116,7 @@ jobs:
               and ([.settings[] | select(.key == "sonar.leak.period") | .value] == ["previous_version"])'
 
   linux:
+    if: needs.source.outputs.linux_run == ''
     name: Build and test guest on Linux
     needs: source
     runs-on: ubuntu-24.04
@@ -182,9 +198,16 @@ jobs:
     name: Test live guest copy and lifecycle on macOS
     if: github.event_name == 'workflow_dispatch'
     needs: [source, linux]
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, compose-mbp]
     timeout-minutes: 45
     steps:
+      - name: Require the dedicated Compose MBP
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == self-hosted && "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]
+          [[ "$RUNNER_NAME" == container-compose-release-StevesM5Pro ]]
+
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6
         with:
           repository: stephenlclarke/containerization
@@ -250,18 +273,27 @@ jobs:
     needs: [source, linux, integration]
     if: >-
       always() && !cancelled() && needs.source.result == 'success' &&
-      needs.linux.result == 'success' &&
+      (needs.linux.result == 'success' ||
+       (github.event_name == 'pull_request' && needs.linux.result == 'skipped' && needs.source.outputs.linux_run != '')) &&
       (needs.integration.result == 'success' || github.event_name == 'pull_request')
-    runs-on: xcode-27
+    runs-on: [self-hosted, macOS, ARM64, compose-mbp]
     timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: guest-source
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
     steps:
-      - name: Require a GitHub hosted runner
+      - name: Require the dedicated Compose MBP
+        working-directory: .
         shell: bash
-        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == self-hosted && "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]
+          [[ "$RUNNER_NAME" == container-compose-release-StevesM5Pro ]]
 
       - name: Check Xcode 27.3
+        working-directory: .
         shell: bash
         run: |
           [[ "$RUNNER_ARCH" == ARM64 ]]
@@ -270,6 +302,7 @@ jobs:
 
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6
         with:
+          path: guest-source
           repository: stephenlclarke/containerization
           ref: ${{ needs.source.outputs.sha }}
           fetch-depth: 0
@@ -277,11 +310,15 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: guest-rootfs
-          path: bin
+          run-id: ${{ needs.source.outputs.linux_run || github.run_id }}
+          github-token: ${{ github.token }}
+          path: guest-source/bin
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: guest-linux-coverage
-          path: bin/coverage
+          run-id: ${{ needs.source.outputs.linux_run || github.run_id }}
+          github-token: ${{ github.token }}
+          path: guest-source/bin/coverage
       - name: Run guest coverage and export image
         timeout-minutes: 25
         shell: bash
@@ -306,7 +343,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         with:
           name: guest-native-coverage
-          path: bin/coverage
+          path: guest-source/bin/coverage
       - name: Combine Linux and macOS coverage
         env:
           SOURCE: ${{ needs.source.outputs.sha }}
@@ -323,13 +360,13 @@ jobs:
         with:
           name: guest-combined-coverage
           path: |
-            coverage.xml
-            coverage.lcov
+            guest-source/coverage.xml
+            guest-source/coverage.lcov
           if-no-files-found: error
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: guest-oci
-          path: bin/vminit.oci.tar
+          path: guest-source/bin/vminit.oci.tar
           if-no-files-found: error
       - name: Analyze the guest source
         if: inputs.publish
@@ -338,6 +375,7 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SOURCE: ${{ needs.source.outputs.sha }}
         with:
+          projectBaseDir: guest-source
           args: >
             -Dsonar.projectVersion=${{ env.SOURCE }}
             -Dsonar.scm.revision=${{ env.SOURCE }}
@@ -359,10 +397,15 @@ jobs:
   verify:
     name: Verify guest archive
     needs: [source, linux, macos]
+    if: >-
+      !cancelled() && needs.source.result == 'success' && needs.macos.result == 'success' &&
+      (needs.linux.result == 'success' ||
+       (github.event_name == 'pull_request' && needs.linux.result == 'skipped' && needs.source.outputs.linux_run != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
       packages: write
@@ -375,6 +418,8 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: guest-rootfs
+          run-id: ${{ needs.source.outputs.linux_run || github.run_id }}
+          github-token: ${{ github.token }}
           path: guest
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:

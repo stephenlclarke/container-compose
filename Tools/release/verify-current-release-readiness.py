@@ -198,6 +198,8 @@ def same_package(compare: dict[str, Any], previous: str, head: str) -> bool:
         return False
     allowed = {
         ".github/actions/verified-checks/action.yml", ".github/actions/verified-checks/verify.py",
+        ".github/workflows/ci.yml", ".github/workflows/guest-producer.yml",
+        "Tools/ci/test_release_stage_git_history.py", "Tools/parity/check-compose-build-external-secret.sh",
         ".github/workflows/quality.yml", ".github/workflows/container-runtime-admission.yml",
         ".github/workflows/prebuilt-binaries.yml", "Tools/ci/reuse_checks.py",
         "Tools/ci/test_family_checks.py", "Tools/ci/test_reuse_checks.py",

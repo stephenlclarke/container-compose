@@ -17,6 +17,7 @@
 
 """Test the evidence boundary for Compose CI without a running service."""
 
+import base64
 import hashlib
 import io
 from pathlib import Path
@@ -51,8 +52,11 @@ class ReuseTests(unittest.TestCase):
         for key, (name, *steps) in rc.STEPS.items():
             self.jobs[key] = dict(name=name, run_id=42, head_sha=HEAD, status="completed",
                                   conclusion="success", runner_name="GitHub Actions 1",
-                                  labels=["xcode-27" if key in rc.FILES else "ubuntu-24.04"],
+                                  labels=["ubuntu-24.04"],
                                   steps=[dict(name=step, conclusion="success") for step in steps])
+            if key in rc.FILES or key == "style":
+                self.jobs[key].update(runner_id=22, runner_name="container-compose-release-StevesM5Pro",
+                                      labels=["self-hosted", "macOS", "ARM64", "compose-mbp"])
         self.jobs["enhanced"]["steps"].append(dict(name=rc.LINK, conclusion="success"))
         self.artifacts = [dict(name=f"tested-{TREE}-{TESTED}", expired=False, workflow_run=dict(id=42))]
         self.data = {}
@@ -272,7 +276,7 @@ class ReuseTests(unittest.TestCase):
             CI.index("      - name: Record the precise checkout used for validation"):]
         path = b".github/workflows/ci.yml\0"
         self.assertEqual(set(check(path, previous.encode(), CI.encode())), {"enhanced", "release"})
-        self.assertFalse(check(path, previous.encode(), CI.replace("xcode-27", "other").encode()))
+        self.assertFalse(check(path, previous.encode(), CI.replace("compose-mbp", "other").encode()))
         self.jobs["release"]["conclusion"] = "failure"
         self.assertNotIn("release", check(action))
         self.commit["parents"].reverse()
@@ -290,7 +294,6 @@ class ReuseTests(unittest.TestCase):
         self.run_info.update(head_branch="topic", pull_requests=[dict(number=1)],
                              path=".github/workflows/quality.yml")
         job = self.jobs["style"]
-        job["labels"] = ["macos-26"]
 
         def check(path):
             with patch.object(rc, "api", self.api), patch.object(rc.subprocess, "check_output",
@@ -334,6 +337,63 @@ class ReuseTests(unittest.TestCase):
         self.artifacts.pop(0)
         self.assertEqual(self.select(), {})
 
+    @patch.dict(rc.os.environ, GITHUB_RUN_ID="43")
+    def test_reopened_checks_need_the_same_pr_and_merge_parents(self):
+        self.run_info.update(head_branch="topic", pull_requests=[dict(number=5)])
+        pr = dict(number=5, head=dict(sha=HEAD, ref="topic", repo=dict(full_name=rc.REPO)),
+                  base=dict(sha=BASE, ref="main"))
+        def recover():
+            with patch.object(rc, "api", self.api):
+                return rc.same_pr_run({"pull_request": pr}, "ci", TREE, [BASE, HEAD],
+                                      self.folder, {"stock", "enhanced"})
+        self.assertEqual(recover(), {"stock": 42, "enhanced": 42})
+        self.jobs["enhanced"]["conclusion"] = "failure"
+        self.assertEqual(recover(), {"stock": 42})
+        self.commit["parents"].reverse()
+        self.assertFalse(recover())
+        self.commit["parents"].reverse()
+        pr["number"] = 6
+        self.assertFalse(recover())
+        pr["number"] = 5
+        self.run_info["id"] = 43
+        self.assertFalse(recover())
+
+    def test_guest_needs_identical_linux_inputs_and_both_live_artifacts(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/guest-producer.yml").read_text()
+        source = workflow.split("            SOURCE=", 1)[1].splitlines()[0]
+        self.run_info["path"] = ".github/workflows/guest-producer.yml"
+        linux = dict(self.jobs["source"], name="Build and test guest on Linux",
+                     steps=[dict(name="Build and test exact source", conclusion="success")])
+        assets = [dict(name=name, expired=False, workflow_run=dict(id=42, head_sha=HEAD),
+                       digest="sha256:" + "a" * 64, size_in_bytes=10)
+                  for name in ("guest-linux-coverage", "guest-rootfs")]
+
+        def recover(old):
+            def content(s):
+                return {"content": base64.b64encode(s.encode())}
+            responses = [content(workflow), {"workflow_runs": [self.run_info]}, {"jobs": [linux]},
+                         content(old), {"artifacts": assets}]
+            with patch.object(rc, "api", side_effect=responses):
+                return rc.guest_linux_run(MERGED, source, 43)
+        self.assertEqual(recover(workflow), 42)
+        self.assertIsNone(recover(workflow.replace("make -C vminitd", "other")))
+        self.assertIsNone(recover(workflow.replace("swift:", "changed:")))
+        assets[0]["expired"] = True
+        self.assertIsNone(recover(workflow))
+        assets[0]["expired"] = False
+        linux["conclusion"] = "failure"
+        self.assertIsNone(recover(workflow))
+
+    def test_mbp_identity_and_guard_are_mandatory_for_every_mac_check(self):
+        for key in ("style", "stock", "enhanced"):
+            job = self.jobs[key]
+            self.assertTrue(rc.passed([job], self.run_info, key))
+            for update in (dict(runner_name="GitHub Actions 1"), dict(runner_id=23),
+                           dict(labels=["self-hosted", "macOS", "ARM64"]),
+                           dict(labels=["xcode-27"]), dict(steps=job["steps"][1:])):
+                self.assertFalse(rc.passed([dict(job, **update)], self.run_info, key))
+        self.assertFalse(rc.expected_runner(self.jobs["stock"], "source"))
+
     def test_old_or_incomplete_job_is_rejected(self):
         for change in (dict(status="queued"), dict(conclusion="cancelled"), dict(run_id=43),
                        dict(head_sha=BASE), dict(steps=[]), dict(labels=["self-hosted"]),
@@ -376,7 +436,7 @@ class ReuseTests(unittest.TestCase):
         paths = {b".github/workflows/ci.yml", b"Tools/coverage/validate_runtime_report.py"}
         with patch.object(rc.subprocess, "check_output", side_effect=[CI.encode(), CI.encode()]):
             self.assertEqual(rc.correction_inputs(paths, "ci", HEAD, MERGED), {"stock", "link"})
-        with patch.object(rc.subprocess, "check_output", side_effect=[CI.encode(), CI.replace("xcode-27", "new").encode()]):
+        with patch.object(rc.subprocess, "check_output", side_effect=[CI.encode(), CI.replace("compose-mbp", "new").encode()]):
             self.assertFalse(rc.correction_inputs(paths, "ci", HEAD, MERGED))
 
     def test_coverage_exporter_change_does_not_invalidate_independent_jobs(self):

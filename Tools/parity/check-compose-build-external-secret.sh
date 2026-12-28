@@ -158,14 +158,18 @@ prepare_keychain() {
             | sed -E 's/^[[:space:]]*//; s/[[:space:]]*$//'
     )
 
+    KEYCHAIN_SEARCH_LIST_CHANGED=1
     security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
     KEYCHAIN_CREATED=1
     security set-keychain-settings -lut 3600 "$KEYCHAIN_PATH"
     security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+    # The isolated check always passes the keychain path explicitly.
+    if ((KEYCHAIN_ONLY)); then
+        return
+    fi
     security list-keychains \
         -d user \
         -s "$KEYCHAIN_PATH" "${ORIGINAL_KEYCHAINS[@]}"
-    KEYCHAIN_SEARCH_LIST_CHANGED=1
 }
 
 cleanup() {
@@ -365,12 +369,19 @@ check_container_live() {
     }
 }
 
+fixture_runner() {
+    [[ "${GITHUB_ACTIONS:-}" == true && ! -f "$HOME/.config/container-stack/pause-host-tests" ]] || return 1
+    [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] && return 0
+    [[ "$KEYCHAIN_ONLY" == 1 && "${RUNNER_ENVIRONMENT:-}" == self-hosted &&
+        "${RUNNER_NAME:-}" == container-compose-release-StevesM5Pro &&
+        "${GITHUB_REPOSITORY:-}" == stephenlclarke/container-compose ]]
+}
+
 main() {
     parse_args "$@"
     if [[ "$CONTAINER_COMPOSE_LIVE" == 1 || "$KEYCHAIN_ONLY" == 1 ]]; then
-        if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ||
-            -f "$HOME/.config/container-stack/pause-host-tests" ]]; then
-            warning 'SKIP: temporary Keychain fixture requires a GitHub-hosted runner without a local pause'
+        if ! fixture_runner; then
+            warning 'SKIP: temporary Keychain fixture needs an authorised runner without a local pause'
             return 77
         fi
     fi
