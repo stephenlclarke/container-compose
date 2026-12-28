@@ -2044,6 +2044,11 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
                        RUNTIME_VERSION="0.16.1", RUNTIME_FORMULA="container", CONTAINER_FORMULA="container.rb",
                        CONTAINER_FORMULA_CLASS="Container", CONTAINER_COMPOSE_FORMULA="container-compose",
                        COMPOSE_SOURCE_DIR=str(ROOT), CONTAINER_SOURCE_DIR=tmp, TAP_DIR=str(tap))
+            candidate = root / "candidate/Tools/release"
+            candidate.mkdir(parents=True)
+            (candidate / "update-homebrew-formula.py").symlink_to(ROOT / "Tools/release/update-homebrew-formula.py")
+            (candidate / TEMPLATE.name).write_text("obsolete candidate recipe")
+            env["COMPOSE_SOURCE_DIR"] = str(root / "candidate")
             for current in (True, False):
                 env.update(RELEASE_PRERELEASE=str(current).lower(), SNAPSHOT=json.dumps(dict(
                     tagName=env["RELEASE_TAG"], isDraft=False, isImmutable=True,
@@ -2056,6 +2061,9 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
                     text = (tap / "Formula" / env[key]).read_text()
                     self.assertIn("/0.16.1/", text)
                     self.assertEqual('  version "0.16.1"' in text, current)
+                    if key == "FORMULA":
+                        self.assertIn('if (buildpath/"compose").directory?', text)
+                        self.assertNotIn("obsolete candidate recipe", text)
 
     def test_stable_package_verifier_requires_homebrew_derived_version(self) -> None:
         verifier = self.script[
