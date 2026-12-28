@@ -56,10 +56,16 @@ def api(path, *, raw=False):
     return result.stdout if raw else json.loads(result.stdout)
 
 
-def trusted(run, head, tree, event, workflow):
+def trusted(run, head, tree, event, workflow, *, superseded=False):
+    complete = run["status"] == "completed" and run["conclusion"] in {"success", "failure"}
+    # Concurrency can cancel a previous PR after individual jobs finished.
+    replaced = superseded and event == "pull_request" and (
+        (run["status"] == "completed" and run["conclusion"] == "cancelled")
+        or (run["status"] in {"queued", "in_progress"} and run["conclusion"] is None)
+    )
     return (
         run["event"] == event and run["path"] == f".github/workflows/{workflow}.yml"
-        and run["status"] == "completed" and run["conclusion"] in {"success", "failure"}
+        and (complete or replaced)
         and run["actor"]["login"] == run["triggering_actor"]["login"] == OWNER
         and run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO
         and run["head_sha"] == run["head_commit"]["id"] == head
@@ -162,6 +168,15 @@ def retained_profile(jobs, key):
     return required <= {s["name"] for s in classifier["steps"] if s["conclusion"] == "success"}
 
 
+def retained_suite(jobs, key):
+    """A verified matrix entry is omitted, never substituted for a failed job."""
+    if any(job["name"] == STEPS[key][0] for job in jobs):
+        return False
+    classifier = next(job for job in jobs if job["name"] == STEPS["receipt"][0])
+    required = {"Verify successful checks for the tested tree", f"Confirm verified {key} tool tests"}
+    return required <= {s["name"] for s in classifier["steps"] if s["conclusion"] == "success"}
+
+
 def inspect_run(run, tree, parents, directory, wanted, *, jobs=None):
     prefix = f"actions/runs/{int(run['id'])}"
     if jobs is None:
@@ -172,6 +187,7 @@ def inspect_run(run, tree, parents, directory, wanted, *, jobs=None):
     if "link" in wanted and passed(jobs, run, "enhanced", link_only=True):
         eligible.add("link")
     eligible.update(key for key in wanted & FILES.keys() if retained_profile(jobs, key))
+    eligible.update(key for key in SUITES if key in wanted and retained_suite(jobs, key))
     if not eligible:
         return set()
     artifacts = api(prefix + "/artifacts?per_page=100")["artifacts"]
@@ -214,6 +230,57 @@ def unchanged_runtime(base, sha):
                for path in changed)
 
 
+def prior_pr(payload, parents, directory):
+    """Consider only a direct update to the same owner PR and unchanged base."""
+    old = payload.get("before", "")
+    if (payload.get("action") != "synchronize" or len(parents) != 2
+            or not re.fullmatch("[0-9a-f]{40}", old) or payload.get("after") != parents[1]):
+        return {}
+    base, head = parents
+    pr = payload["pull_request"]
+    if (pr["head"]["repo"]["full_name"] != REPO or pr["base"]["sha"] != base
+            or pr["head"]["sha"] != head or pr["base"]["ref"] != "main"):
+        return {}
+    if subprocess.check_output(["git", "show", "-s", "--format=%P", head], text=True).strip() != old:
+        return {}
+    paths = set(subprocess.check_output(
+        ["git", "diff", "--no-renames", "--name-only", "-z", old, head, "--"], timeout=20
+    ).split(b"\0")) - {b""}
+    # Only the CI suite reads the verifier and its tests. Compose does not
+    # consume the family action. Source checks always validate licence headers.
+    verifier = {b"Tools/ci/reuse_checks.py", b"Tools/ci/test_reuse_checks.py"}
+    # Permit the initial addition of confirmation steps only. Any other
+    # workflow edit invalidates the jobs, including changes to the matrix.
+    workflow = b".github/workflows/ci.yml"
+    changed = paths - {workflow}
+    if workflow in paths:
+        previous, current = (subprocess.check_output(["git", "show", f"{rev}:{workflow.decode()}"])
+                             for rev in (old, head))
+        marker = b"      - name: Record the precise checkout used for validation"
+        confirmations = b"".join(
+            (f"      - name: Confirm verified {key} tool tests\n"
+             f"        if: steps.previous.outputs.{key} == 'true'\n"
+             f"""        run: echo 'Verified {key} tool tests.' >> "$GITHUB_STEP_SUMMARY"\n\n""").encode()
+            for key in SUITES)
+        if previous.count(marker) != 1 or current != previous.replace(marker, confirmations + marker):
+            return {}
+    if changed - verifier - {b".github/actions/verified-checks/action.yml", b"docs/guides/BUILD.md"}:
+        return {}
+    wanted = {"stock", "enhanced", "link", "release"}
+    if not changed & verifier and workflow not in paths:
+        wanted.add("ci")
+    tree = subprocess.check_output(["git", "rev-parse", f"{old}^{{tree}}"], text=True).strip()
+    path = f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={old}&per_page=1"
+    runs = api(path)["workflow_runs"]
+    if not runs or not trusted(runs[0], old, tree, "pull_request", "ci", superseded=True):
+        return {}
+    run = runs[0]
+    if run["head_branch"] != pr["head"]["ref"] or [p["number"] for p in run["pull_requests"]] != [pr["number"]]:
+        return {}
+    keys = inspect_run(run, tree, [base, old], directory, wanted)
+    return {key: run["id"] for key in keys}
+
+
 def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=False):
     if workflow == "quality":
         wanted = {"style"}
@@ -237,6 +304,10 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
     if not is_pr and len(parents) == 2 and (tag or base is None or parents[0] == base):
         candidates.append(("pull_request", parents[1]))
     selected = {}
+    event_file = os.getenv("GITHUB_EVENT_PATH")
+    if is_pr and not tag and "release" in wanted and event_file and parents and parents[0] == base:
+        selected = prior_pr(json.loads(Path(event_file).read_text()), parents, directory)
+        wanted.difference_update(selected)
     for event, head in candidates:
         if not wanted:
             break

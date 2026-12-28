@@ -479,10 +479,17 @@ The PR runs both runtime profiles with coverage when runtime validation is
 selected. A merge to main can use the successful source, tool, style and
 runtime checks for the exact Git tree tested on the same two parents.
 For squash merges, GitHub must identify one merged PR with the same base
-and head as the tested checkout. A tag can use evidence for the same main commit. Only successful jobs from completed
+and head as the tested checkout. A tag can use evidence for the same main commit. Only successful jobs from trusted
 owner runs in this repository qualify. A failed sibling job does not
 invalidate successful jobs. A failed or missing checkout receipt does. The workflow
 summary links each reused check to its original run.
+
+On a direct update to the same PR and base, CI also checks the previous
+checkout receipt. Edits confined to the family action, this guide or the
+verifier can keep completed runtime and release-tool checks, even when
+GitHub cancelled other jobs. Verifier changes rerun the CI-tool suite.
+The classifier records each retained suite for the merge. Source checks
+still run on the correction.
 
 A change to the workflow, source, lock files or pinned toolchain changes
 the tree. For edits limited to listed controller tests, release automation

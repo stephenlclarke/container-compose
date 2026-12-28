@@ -218,6 +218,48 @@ class ReuseTests(unittest.TestCase):
                     return_value=b"Tools/ci/test_ok.py\0" + path.encode() + b"\0"):
                 self.assertFalse(rc.unchanged_runtime(BASE, TESTED))
 
+    def test_direct_pr_update_retains_only_independent_successes(self):
+        pr = dict(number=1, head=dict(sha=MERGED, ref="topic", repo=dict(full_name=rc.REPO)),
+                  base=dict(sha=BASE, ref="main"))
+        payload = dict(action="synchronize", before=HEAD, after=MERGED, pull_request=pr)
+        self.run_info.update(head_branch="topic", pull_requests=[dict(number=1)],
+                             status="completed", conclusion="cancelled")
+        def check(*args):
+            with patch.object(rc, "api", self.api), patch.object(rc.subprocess, "check_output",
+                    side_effect=[HEAD, *args, TREE]):
+                return rc.prior_pr(payload, [BASE, MERGED], self.folder)
+        action = b".github/actions/verified-checks/action.yml\0"
+        self.assertEqual(set(check(action)), {"stock", "enhanced", "release", "ci"})
+        self.jobs["stock"]["conclusion"] = "cancelled"
+        self.assertEqual(set(check(b"Tools/ci/reuse_checks.py\0")), {"enhanced", "release"})
+        self.assertFalse(check(action + b"Package.resolved\0"))
+        previous = CI[:CI.index("      - name: Confirm verified ci tool tests")] + CI[
+            CI.index("      - name: Record the precise checkout used for validation"):]
+        path = b".github/workflows/ci.yml\0"
+        self.assertEqual(set(check(path, previous.encode(), CI.encode())), {"enhanced", "release"})
+        self.assertFalse(check(path, previous.encode(), CI.replace("xcode-27", "other").encode()))
+        self.jobs["release"]["conclusion"] = "failure"
+        self.assertNotIn("release", check(action))
+        self.commit["parents"].reverse()
+        self.assertFalse(check(action))
+        self.commit["parents"].reverse()
+        pr["number"] = 2
+        self.assertFalse(check(action))
+        pr["base"]["sha"] = HEAD
+        self.assertFalse(rc.prior_pr(payload, [BASE, MERGED], self.folder))
+
+    def test_retained_suite_requires_both_confirmations_and_no_failed_job(self):
+        steps = self.jobs["receipt"]["steps"]
+        for key in rc.SUITES:
+            job = self.jobs.pop(key)
+            steps.append(dict(name=f"Confirm verified {key} tool tests", conclusion="success"))
+            self.assertNotIn(key, self.select())
+            steps.append(dict(name="Verify successful checks for the tested tree", conclusion="success"))
+            self.assertIn(key, self.select())
+            self.jobs[key] = dict(job, conclusion="failure")
+            self.assertNotIn(key, self.select())
+            del steps[-2:]
+
     def test_wrong_merge_base_or_tree_or_missing_receipt(self):
         self.commit["tree"]["sha"] = HEAD
         self.assertEqual(self.select(), {})
