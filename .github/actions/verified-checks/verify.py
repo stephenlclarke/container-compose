@@ -78,7 +78,22 @@ def recover(repo, workflow, spec, sha, before, destination):
         return {}
     merge = request(f"git/commits/{sha}")
     parents = [p["sha"] for p in merge["parents"]]
-    if len(parents) != 2 or parents[0] != before or merge["sha"] != sha:
+    if merge["sha"] != sha or not parents or parents[0] != before:
+        return {}
+    # Squashing removes the branch tip. Identify it from a single merged PR,
+    # then verify the original checkout and both parents as for a merge.
+    if len(parents) == 1:
+        candidates = [pr for pr in request(f"commits/{sha}/pulls")
+                      if pr["merged_at"] and pr["merge_commit_sha"] == sha]
+        if len(candidates) != 1:
+            return {}
+        pr = candidates[0]
+        if (pr["base"]["ref"] != "main" or pr["base"]["sha"] != before
+                or pr["user"]["login"] != OWNER or not SHA.fullmatch(pr["head"]["sha"])
+                or pr["base"]["repo"]["full_name"] != repo or pr["head"]["repo"]["full_name"] != repo):
+            return {}
+        parents.append(pr["head"]["sha"])
+    if len(parents) != 2:
         return {}
     head, tree = parents[1], merge["tree"]["sha"]
     runs = request(f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=1")["workflow_runs"]

@@ -60,6 +60,7 @@ class FamilyEvidence(unittest.TestCase):
 
     def request(self, path, raw=False):
         return {
+            f"commits/{SHA}/pulls": getattr(self, "pulls", []),
             f"git/commits/{SHA}": self.merge,
             f"git/commits/{TESTED}": self.tested,
             f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={HEAD}&per_page=1": dict(workflow_runs=[self.run]),
@@ -90,6 +91,23 @@ class FamilyEvidence(unittest.TestCase):
             with self.subTest(change=change), patch.dict(self.tested, change):
                 self.assertEqual(self.check(), {})
         self.merge["parents"] = [dict(sha=BASE)]
+        self.assertEqual(self.check(), {})
+
+    def test_squash_requires_one_matching_merged_owner_pr_and_tested_parents(self):
+        self.merge["parents"] = [dict(sha=BASE)]
+        repo = dict(full_name=REPO)
+        pr = dict(merged_at="date", merge_commit_sha=SHA, user=dict(login=family.OWNER),
+                  base=dict(ref="main", sha=BASE, repo=repo), head=dict(sha=HEAD, repo=repo))
+        self.pulls = [pr]
+        self.assertEqual(self.check(), {"test": 10, "stock": 10})
+        self.pulls = [pr, pr]
+        self.assertEqual(self.check(), {})
+        for change in (dict(merged_at=None), dict(merge_commit_sha=BASE), dict(user=dict(login="other")),
+                       dict(base=dict(pr["base"], sha=HEAD)), dict(head=dict(pr["head"], repo=dict(full_name="fork")))):
+            self.pulls = [dict(pr, **change)]
+            self.assertEqual(self.check(), {})
+        self.pulls = [pr]
+        self.tested["parents"].reverse()
         self.assertEqual(self.check(), {})
 
     def test_untrusted_runs(self):
