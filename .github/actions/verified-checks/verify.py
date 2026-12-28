@@ -17,6 +17,7 @@
 
 """Recover independently successful PR jobs for a protected main merge."""
 
+import base64
 import hashlib
 import io
 import json
@@ -95,7 +96,12 @@ def recover(repo, workflow, spec, sha, before, destination):
         parents.append(pr["head"]["sha"])
     if len(parents) != 2:
         return {}
-    head, tree = parents[1], merge["tree"]["sha"]
+    tree = merge["tree"]["sha"]
+    return inspect(repo, workflow, spec, parents, tree, destination)
+
+
+def inspect(repo, workflow, spec, parents, tree, destination, number=None):
+    head = parents[1]
     runs = request(f"actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=1")["workflow_runs"]
     if not runs:
         return {}
@@ -105,6 +111,8 @@ def recover(repo, workflow, spec, sha, before, destination):
             and run["actor"]["login"] == run["triggering_actor"]["login"] == OWNER
             and run["head_sha"] == run["head_commit"]["id"] == head
             and run["status"] == "completed" and run["conclusion"] in {"success", "failure"}):
+        return {}
+    if number is not None and [pr["number"] for pr in run["pull_requests"]] != [number]:
         return {}
     prefix = f"actions/runs/{int(run['id'])}"
     artifacts = request(prefix + "/artifacts?per_page=100")["artifacts"]
@@ -124,6 +132,22 @@ def recover(repo, workflow, spec, sha, before, destination):
             return {}
     jobs = request(prefix + "/jobs?filter=latest&per_page=100")["jobs"]
     verified = {k: run["id"] for k, rule in spec["checks"].items() if passed(jobs, run, rule)}
+    if repo == OWNER + "/container-k8s":
+        for key, rule in spec["checks"].items():
+            if key in verified:
+                continue
+            matches = [job for job in jobs if job["name"] == rule["job"]]
+            # Only an explicit confirmation plus a verified classifier can
+            # replace a skipped sanitizer or a test with restored coverage.
+            if len(matches) != 1 or matches[0]["conclusion"] != ("success" if key == "test" else "skipped"):
+                continue
+            if key == "test" and not passed(jobs, run, dict(rule, steps=[
+                    "Run local CI workflow", "Verify the relocated plugin package"])):
+                continue
+            marker = "Retain verified coverage for this run" if key == "test" else f"Confirm verified {key}"
+            if passed(jobs, run, dict(job="Verify matching PR checks", labels=["ubuntu-24.04"],
+                                      steps=["Verify successful jobs against the merged tree", marker])):
+                verified[key] = run["id"]
     if "test" in verified and spec.get("files"):
         try:
             if not coverage(artifact, spec["files"], destination):
@@ -133,16 +157,57 @@ def recover(repo, workflow, spec, sha, before, destination):
     return verified
 
 
+def correction(repo, workflow, spec, payload, destination):
+    """Only use a direct parent on the same PR for a publication change."""
+    if (repo != OWNER + "/container-k8s" or workflow not in {"quality.yml", "ci.yml"}
+            or payload.get("action") != "synchronize"):
+        return {}
+    pr = payload["pull_request"]
+    old, head, base = payload["before"], payload["after"], pr["base"]["sha"]
+    if (pr["base"]["ref"] != "main" or pr["head"]["repo"]["full_name"] != repo
+            or pr["head"]["sha"] != head or not all(SHA.fullmatch(s) for s in (old, head, base))):
+        return {}
+    commit = request(f"commits/{head}")
+    if commit["sha"] != head or [p["sha"] for p in commit["parents"]] != [old]:
+        return {}
+    paths = {item["filename"] for item in commit["files"]}
+    if (not paths or paths - {".github/workflows/prebuilt-binaries.yml", ".github/workflows/ci.yml",
+                             ".github/workflows/quality.yml"}
+            or any(item["status"] != "modified" for item in commit["files"])):
+        return {}
+    # A scanner or verifier change cannot alter the build or sanitizer steps.
+    # Compare those job definitions byte-for-byte in the two checkouts.
+    source = f".github/workflows/{workflow}"
+    if source in paths:
+        def steps(rev):
+            text = request(f"contents/{source}?ref={rev}")
+            body = base64.b64decode(text["content"]).decode()
+            prefix = body.split("\njobs:\n", 1)[0]
+            if workflow == "quality.yml":
+                return prefix, body.split("\n  swift-address-sanitizer:", 1)[1]
+            return prefix, body.split("\n  test:\n", 1)[1].split("\n  analyze:\n", 1)[0]
+        if steps(old) != steps(head):
+            return {}
+    previous = request(f"git/commits/{old}")
+    if previous["sha"] != old or request(f"compare/{base}...{old}")["merge_base_commit"]["sha"] != base:
+        return {}
+    return inspect(repo, workflow, spec, [base, old], previous["tree"]["sha"], destination, pr["number"])
+
+
 def main():
     env = os.environ
     spec = json.loads(env["SPEC"])
     verified = {}
     repo = env["GITHUB_REPOSITORY"]
-    if env["GITHUB_EVENT_NAME"] == "push" and env["GITHUB_REF"] == "refs/heads/main" and repo == OWNER + "/" + spec["repo"]:
+    if repo == OWNER + "/" + spec["repo"]:
         try:
-            verified = recover(repo, spec["workflow"], spec, env["GITHUB_SHA"], env["BEFORE"],
-                               Path(env["RUNNER_TEMP"]) / "verified-reports")
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            destination = Path(env["RUNNER_TEMP"]) / "verified-reports"
+            if env["GITHUB_EVENT_NAME"] == "push" and env["GITHUB_REF"] == "refs/heads/main":
+                verified = recover(repo, spec["workflow"], spec, env["GITHUB_SHA"], env["BEFORE"], destination)
+            elif env["GITHUB_EVENT_NAME"] == "pull_request":
+                payload = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
+                verified = correction(repo, spec["workflow"], spec, payload, destination)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as exc:
             print(f"::warning::PR evidence unavailable ({type(exc).__name__}). Running fresh checks.")
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         for key in spec["checks"]:

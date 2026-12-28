@@ -110,6 +110,36 @@ class FamilyEvidence(unittest.TestCase):
         self.tested["parents"].reverse()
         self.assertEqual(self.check(), {})
 
+    def test_publication_correction_keeps_only_proven_jobs(self):
+        repo = family.OWNER + "/container-k8s"
+        pr = dict(base=dict(ref="main", sha=BASE), head=dict(sha=SHA, repo=dict(full_name=repo)), number=33)
+        event = dict(action="synchronize", before=HEAD, after=SHA, pull_request=pr)
+        change = dict(status="modified", filename=".github/workflows/prebuilt-binaries.yml")
+        answers = {f"commits/{SHA}": dict(sha=SHA, parents=[dict(sha=HEAD)], files=[change]),
+                   f"git/commits/{HEAD}": dict(sha=HEAD, tree=dict(sha=TREE)),
+                   f"compare/{BASE}...{HEAD}": dict(merge_base_commit=dict(sha=BASE))}
+        self.run.update(repository=dict(full_name=repo), head_repository=dict(full_name=repo),
+                        pull_requests=[dict(number=33)])
+        def request(path, raw=False):
+            return answers[path] if path in answers else self.request(path, raw)
+        with patch.object(family, "request", request):
+            def check():
+                return family.correction(repo, "ci.yml", self.spec, event, self.dest)
+            self.assertEqual(check(), {"test": 10, "stock": 10})
+            self.jobs[1]["conclusion"] = "skipped"
+            self.assertNotIn("stock", check())
+            self.jobs.append(dict(self.jobs[0], name="Verify matching PR checks", labels=["ubuntu-24.04"],
+                                  steps=[dict(name=n, conclusion="success") for n in (
+                                      "Verify successful jobs against the merged tree", "Confirm verified stock")]))
+            self.assertIn("stock", check())
+            self.jobs[-1]["steps"].pop()
+            self.assertNotIn("stock", check())
+            pr["number"] = 34
+            self.assertEqual(check(), {})
+            pr["number"] = 33
+            change["filename"] = "Package.resolved"
+            self.assertEqual(check(), {})
+
     def test_untrusted_runs(self):
         for change in (dict(actor=dict(login="other")), dict(triggering_actor=dict(login="other")),
                        dict(head_repository=dict(full_name="fork/repo")), dict(path="other"),
