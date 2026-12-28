@@ -246,6 +246,8 @@ def controller_checks(paths):
     """Keep main results only for profiles independent of every changed file."""
     other = paths - CONTROLLERS
     allowed = {b"Tools/release/stable-release-preflight.py",
+               b"Tools/release/render-homebrew-stack-formulae.sh",
+               b"Tools/release/publish-github-release.sh",
                b"Tools/release/unattended-release-request.py",
                b"Tools/release/verify-current-release-readiness.py",
                b".github/workflows/prebuilt-binaries.yml",

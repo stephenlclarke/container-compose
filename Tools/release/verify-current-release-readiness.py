@@ -201,6 +201,8 @@ def same_package(compare: dict[str, Any], previous: str, head: str) -> bool:
         ".github/workflows/quality.yml", ".github/workflows/container-runtime-admission.yml",
         ".github/workflows/prebuilt-binaries.yml", "Tools/ci/reuse_checks.py",
         "Tools/ci/test_family_checks.py", "Tools/ci/test_reuse_checks.py",
+        "Tools/release/render-homebrew-stack-formulae.sh", "Tools/release/publish-github-release.sh",
+        "Tools/release/test_publish_github_release.py", "Tools/release/test_container_stack_release.py",
         "Tools/release/verify-current-release-readiness.py",
         "Tools/release/test_verify_current_release_readiness.py", "docs/guides/BUILD.md",
     }
