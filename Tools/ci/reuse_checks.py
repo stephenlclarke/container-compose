@@ -38,6 +38,8 @@ LINK = "Link Compose against the published fork libraries"
 RESTORED = "Confirm verified static link"
 MAC = ("Require a GitHub hosted runner", "Check Xcode 27.3")
 STEPS = {
+    "sonar": ("Validate Runtime", "Validate stock coverage and combine the two runtime reports",
+              "Retain canonical Sonar inputs", "SonarQube scan", "Record successful SonarQube analysis"),
     "receipt": ("Detect Relevant Changes", "Record the precise checkout used for validation"),
     "stock": ("Stock Apple Runtime", *MAC, "Build and test the stock runtime", "Retain stock adapter coverage"),
     "enhanced": ("Enhanced Runtime", *MAC,
@@ -267,10 +269,16 @@ def confirm_release(paths, selected):
             selected.pop("release")
 
 
+def coverage_repair(paths):
+    return ({b".github/workflows/ci.yml", b"Tools/coverage/validate_runtime_report.py"} <= paths
+            or {b"Tools/coverage/export_swift.py", b"Makefile"} <= paths)
+
+
 def coverage_inputs(paths, old, head):
     """A coverage repair can retain only the untouched stock and link jobs."""
     other = paths - CONTROLLERS - {b".github/workflows/ci.yml", b".github/workflows/prebuilt-binaries.yml",
-                                   b"Tools/coverage/validate_runtime_report.py",
+                                   b"Tools/coverage/validate_runtime_report.py", b"Makefile",
+                                   b"Tools/coverage/export_swift.py", b"Tools/coverage/test_export_swift.py",
                                    b"Tools/release/verify-current-release-readiness.py",
                                    b"Tools/release/test_verify_current_release_readiness.py",
                                    b"Tools/release/test_container_stack_release.py", b"docs/guides/BUILD.md"}
@@ -281,23 +289,28 @@ def coverage_inputs(paths, old, head):
         marker = b"      - name: Resolve stack refs"
         if content.count(marker) != 1:
             raise ValueError("Unknown CI job layout")
-        return content.split(marker, 1)[0]
+        # Stock runs SwiftPM directly and the static link uses consume.py.
+        # Neither invokes make. Only the tag scan selector may differ here.
+        prefix = content.split(marker, 1)[0]
+        return prefix.replace(b"steps.previous.outputs.sonar == 'true' && 'false' || steps.filter.outputs.runtime",
+                              b"steps.filter.outputs.runtime")
     return {"stock", "link"} if inputs(old) == inputs(head) else set()
 
 
 def correction_inputs(paths, kind, old, head):
     """Exclude unknown inputs. Style and CI run independently."""
     if kind == "quality":
-        safe = {b".github/workflows/ci.yml", b"Tools/ci/reuse_checks.py",
+        safe = {b".github/workflows/ci.yml", b".github/workflows/container-runtime-admission.yml",
+                b"Tools/ci/reuse_checks.py",
                 b"Tools/ci/test_reuse_checks.py", b"Tools/ci/test_family_checks.py"}
         if all(path in safe or path.startswith((b"docs/", b".github/actions/", b"Tools/release/"))
                for path in paths):
             return {"style"}
         return set()
-    if b".github/workflows/ci.yml" in paths and b"Tools/coverage/validate_runtime_report.py" in paths:
+    if coverage_repair(paths):
         return coverage_inputs(paths, old, head)
-    # Only the CI suite reads the verifier and its tests. Compose does not
-    # consume the family action. Source checks always validate licence headers.
+    # Only the CI suite reads the verifier and its tests. Source checks
+    # always validate licence headers.
     verifier = CONTROLLERS - {b".github/actions/verified-checks/action.yml"}
     # Permit the initial addition of confirmation steps only. Any other
     # workflow edit invalidates the jobs, including changes to the matrix.
@@ -312,7 +325,11 @@ def correction_inputs(paths, kind, old, head):
              f"        if: steps.previous.outputs.{key} == 'true'\n"
              f"""        run: echo 'Verified {key} tool tests.' >> "$GITHUB_STEP_SUMMARY"\n\n""").encode()
             for key in SUITES)
-        if previous.count(marker) != 1 or current != previous.replace(marker, confirmations + marker):
+        # Tag-only selection leaves all PR compiler and scanner inputs unchanged.
+        before = b"      runtime: ${{ steps.filter.outputs.runtime }}\n"
+        after = b"      runtime: ${{ steps.previous.outputs.sonar == 'true' && 'false' || steps.filter.outputs.runtime }}\n"
+        tag_only = previous.count(before) == 1 and current == previous.replace(before, after)
+        if not tag_only and (previous.count(marker) != 1 or current != previous.replace(marker, confirmations + marker)):
             return set()
     if changed - verifier - {b".github/actions/verified-checks/action.yml", b"docs/guides/BUILD.md"}:
         return set()
@@ -399,15 +416,24 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
             wanted.difference_update({key for key in wanted if any(
                 key != "link" and job["name"] == STEPS[key][0] and job["conclusion"] not in {"success", "skipped"}
                 for job in jobs)})
+        if tag and event == "push" and workflow == "ci" and run["conclusion"] == "success":
+            wanted.add("sonar")
         for key in inspect_run(run, tree, parents, directory, wanted, jobs=jobs):
             selected[key] = run["id"]
             wanted.remove(key)
+        # Never infer a scan from a PR, a skipped scanner, or a maintenance
+        # candidate. Require both validated reports from this same main run.
+        wanted.discard("sonar")
+        if "sonar" in selected and (not FILES.keys() <= selected.keys()
+                or not re.fullmatch(r"v?[0-9]+[.][0-9]+[.][0-9]+", os.getenv("GITHUB_REF_NAME", ""))
+                or api("git/ref/heads/main")["object"]["sha"] != sha):
+            selected.pop("sonar")
     # A controller-only PR can use the previous protected main checks.
     # This is deliberately limited to the direct base, never a branch name.
     if (wanted & (FILES.keys() | {"release"}) and base and parents and parents[0] == base
             and re.fullmatch("[0-9a-f]{40}", base) and not tag):
         paths = changed_paths(base, sha)
-        if b".github/workflows/ci.yml" in paths and b"Tools/coverage/validate_runtime_report.py" in paths:
+        if coverage_repair(paths):
             # A previous main job can itself have retained a PR report. Trace
             # the link to its tested merge instead of inferring it from a skip.
             profiles = wanted & coverage_inputs(paths, base, sha)

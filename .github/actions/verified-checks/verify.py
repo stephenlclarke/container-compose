@@ -132,6 +132,13 @@ def inspect(repo, workflow, spec, parents, tree, destination, number=None):
             return {}
     jobs = request(prefix + "/jobs?filter=latest&per_page=100")["jobs"]
     verified = {k: run["id"] for k, rule in spec["checks"].items() if passed(jobs, run, rule)}
+    if (repo == OWNER + "/container-compose" and workflow == "container-runtime-admission.yml"
+            and "test" not in verified):
+        rule = dict(spec["checks"]["test"], steps=[
+            "Check the tested PR archive", "Confirm the release still points to the verified digest",
+            "Record verified archive checkout"])
+        if passed(jobs, run, rule):
+            verified["test"] = run["id"]
     if repo == OWNER + "/container-k8s":
         for key, rule in spec["checks"].items():
             if key in verified:
@@ -159,7 +166,8 @@ def inspect(repo, workflow, spec, parents, tree, destination, number=None):
 
 def correction(repo, workflow, spec, payload, destination):
     """Only use a direct parent on the same PR for a publication change."""
-    if (repo != OWNER + "/container-k8s" or workflow not in {"quality.yml", "ci.yml"}
+    archive = repo == OWNER + "/container-compose" and workflow == "container-runtime-admission.yml"
+    if (not (archive or (repo == OWNER + "/container-k8s" and workflow in {"quality.yml", "ci.yml"}))
             or payload.get("action") != "synchronize"):
         return {}
     pr = payload["pull_request"]
@@ -170,6 +178,19 @@ def correction(repo, workflow, spec, payload, destination):
     commit = request(f"commits/{head}")
     if commit["sha"] != head or [p["sha"] for p in commit["parents"]] != [old]:
         return {}
+    if archive:
+        # Compare blob identities, not the possibly truncated list of files on a PR.
+        # inspect() also verifies that the old tested merge had this same base and tree.
+        inputs = [".github/workflows/" + workflow, ".github/actions/verified-checks/action.yml",
+                  ".github/actions/verified-checks/verify.py", "Tools/release/fetch-container-runtime-release.sh",
+                  "Tools/release/stack-refs.json", "Package.resolved"]
+        def blobs(rev):
+            return subprocess.check_output(["git", "ls-tree", "-z", rev, "--", *inputs], timeout=15)
+        previous = blobs(old)
+        if previous.count(b"\0") != len(inputs) or previous != blobs("HEAD"):
+            return {}
+        tree = request(f"git/commits/{old}")["tree"]["sha"]
+        return inspect(repo, workflow, spec, [base, old], tree, destination, pr["number"])
     paths = {item["filename"] for item in commit["files"]}
     if (not paths or paths - {".github/workflows/prebuilt-binaries.yml", ".github/workflows/ci.yml",
                              ".github/workflows/quality.yml"}

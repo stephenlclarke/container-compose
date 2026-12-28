@@ -1055,6 +1055,16 @@ refs again. It skips confirmed commits and refuses divergent history. Each
 attempt is recorded under
 `~/Library/Caches/container-compose/stack/sets/<id>/<branch>/`.
 
+Coverage uses SwiftPM's active debug profile and five enhanced test bundles.
+One LLVM export feeds the four module reports and the aggregate report.
+A missing bundle fails the check. The exporter ignores other builds on disk.
+
+An update to the same PR can keep the verified Container download when
+the checked release pin, lock, workflow and verification tools still match.
+Each use checks the live tag and release digest. A stable tag at the exact
+main commit can use the successful main Sonar scan and both coverage reports.
+Maintenance candidates still require their own scan and restoration.
+
 ### Other Container repositories
 
 The family workflows pin the `.github/actions/verified-checks` action to

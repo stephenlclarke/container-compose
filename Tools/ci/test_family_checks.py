@@ -100,6 +100,28 @@ class FamilyEvidence(unittest.TestCase):
             step["conclusion"] = "skipped"
             self.assertFalse(recover())
             step["conclusion"] = "success"
+        self.run["pull_requests"] = [dict(number=3)]
+        payload = dict(action="synchronize", before=HEAD, after=SHA, pull_request=dict(
+            number=3, base=dict(ref="main", sha=BASE), head=dict(sha=SHA, repo=dict(full_name=repo))))
+        def request(path):
+            if path == f"commits/{SHA}":
+                return dict(sha=SHA, parents=[dict(sha=HEAD)])
+            if path == f"git/commits/{HEAD}":
+                return dict(tree=dict(sha=TREE))
+            return self.request(path.replace(workflow, "ci.yml"))
+        blobs = b"file\0" * 6
+        def correction(current):
+            with patch.object(family, "request", request), patch.object(
+                    family.subprocess, "check_output", side_effect=[blobs, current]):
+                return family.correction(repo, workflow, spec, payload, self.dest)
+        self.assertEqual(correction(blobs), {"test": 10})
+        self.assertFalse(correction(blobs + b"changed"))
+        job["steps"][0]["conclusion"] = "skipped"
+        for step in ("Check the tested PR archive", "Confirm the release still points to the verified digest"):
+            self.assertIn("- name: " + step, text)
+            self.assertFalse(recover())
+            job["steps"].append(dict(name=step, conclusion="success"))
+        self.assertEqual(recover(), {"test": 10})
         self.tested["tree"] = dict(sha=BASE)
         self.assertFalse(recover())
 

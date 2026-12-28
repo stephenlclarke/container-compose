@@ -370,6 +370,12 @@ class ReuseTests(unittest.TestCase):
         with patch.object(rc.subprocess, "check_output", side_effect=[CI.encode(), CI.replace("xcode-27", "new").encode()]):
             self.assertFalse(rc.correction_inputs(paths, "ci", HEAD, MERGED))
 
+    def test_coverage_exporter_change_does_not_invalidate_independent_jobs(self):
+        paths = {b"Makefile", b"Tools/coverage/export_swift.py"}
+        with patch.object(rc.subprocess, "check_output", return_value=CI.encode()):
+            self.assertEqual(rc.correction_inputs(paths, "ci", HEAD, MERGED), {"stock", "link"})
+            self.assertFalse(rc.correction_inputs(paths | {b"Package.resolved"}, "ci", HEAD, MERGED))
+
     def test_only_invalid_profile_reruns(self):
         self.artifacts[1]["expired"] = True
         self.assertEqual(set(self.select()), {"ci", "release", "enhanced", "source"})
@@ -382,7 +388,8 @@ class ReuseTests(unittest.TestCase):
         self.archive(1, ["coverage.xml"])
         self.assertNotIn("enhanced", self.select())
 
-    def test_tag_accepts_exact_main_without_reusing_the_scanner(self):
+    @patch.dict(rc.os.environ, GITHUB_REF_NAME="bad")
+    def test_tag_requires_a_successful_main_scan_and_both_reports(self):
         self.run_info.update(event="push", head_branch="main", head_sha=MERGED,
                              head_commit=dict(id=MERGED, tree_id=TREE))
         for job in self.jobs.values():
@@ -390,6 +397,22 @@ class ReuseTests(unittest.TestCase):
         for artifact in self.artifacts:
             artifact["name"] = artifact["name"].replace(TESTED, MERGED)
         self.assertEqual(set(self.select(True)), {"ci", "release", "source", "stock", "enhanced"})
+        with patch.dict(rc.os.environ, GITHUB_REF_NAME="0.16.1"):
+            def check(branch):
+                def api(path, raw=False):
+                    if path == "git/ref/heads/main":
+                        return {"object": {"sha": branch}}
+                    return self.api(path, raw)
+                with patch.object(rc, "api", api):
+                    return rc.select("ci", MERGED, TREE, [BASE, HEAD], self.folder, True)
+            self.assertIn("sonar", check(MERGED))
+            self.assertNotIn("sonar", check(BASE))
+            self.artifacts[1]["expired"] = True
+            self.assertNotIn("sonar", check(MERGED))
+            self.artifacts[1]["expired"] = False
+            self.jobs["sonar"]["steps"][-1]["conclusion"] = "skipped"
+            self.assertNotIn("sonar", check(MERGED))
+            self.assertIn("steps.previous.outputs.sonar == 'true' && 'false'", CI)
         self.run_info["head_branch"] = "untrusted"
         self.assertEqual(self.select(True), {})
 

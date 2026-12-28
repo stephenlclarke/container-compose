@@ -1070,55 +1070,12 @@ swift-coverage: swift-test-build
 		printf 'llvm-cov is required; install the active Swift toolchain or set SWIFT_LLVM_COV=/path/to/llvm-cov\n' >&2; \
 		exit 1; \
 	fi
-	@if [[ -z "$(SWIFT_LLVM_PROFDATA)" ]]; then \
-		printf 'llvm-profdata is required; install the active Swift toolchain or set SWIFT_LLVM_PROFDATA=/path/to/llvm-profdata\n' >&2; \
-		exit 1; \
-	fi
-	@rm -f .build/*/debug/codecov/*.profraw .build/*/debug/codecov/*.profdata .build/codecov/fallback.profdata coverage*.lcov coverage*.xml
-	@find -L .build -maxdepth 3 -path .build/index-build -prune -o -path '*/debug' -type d -exec mkdir -p '{}/codecov' \;
+	@mkdir -p .build/debug/codecov
+	@rm -f .build/debug/codecov/*.profraw .build/debug/codecov/*.profdata coverage*.lcov coverage*.xml
 	@env -u CONTAINER_BIN -u CONTAINER_COMPOSE_CONTAINER \
 		PYTHON="$(PYTHON)" SWIFT_TEST_RESULT_LOG="$(SWIFT_TEST_RESULT_LOG)" SWIFT_TEST_ATTEMPTS="$(SWIFT_COVERAGE_TEST_ATTEMPTS)" SWIFT_TEST_ACCEPT_SIGNAL_13=0 \
 		Tools/ci/run-swift-test.sh $(SWIFT) test $(SWIFT_RESOLVED_FLAGS) --skip-build --enable-code-coverage $(SWIFT_TEST_RUN_FLAGS) $(SWIFT_TEST_FLAGS)
-	test_binary="$$(find -L .build -path '*.xctest/Contents/MacOS/container-composePackageTests' -type f | head -n 1)"; \
-	profile=".build/codecov/fallback.profdata"; \
-	if [[ -z "$$test_binary" ]]; then \
-		printf 'Swift test binary is missing; run make swift-test-build before make swift-coverage\n' >&2; \
-		exit 2; \
-	fi; \
-	raw_profile_count="$$(find -L .build -path .build/index-build -prune -o -name '*.profraw' -type f -print | wc -l | tr -d ' ')"; \
-	for _ in 1 2 3 4 5 6 7 8 9 10; do \
-		if [[ "$$raw_profile_count" -gt 0 ]]; then \
-			break; \
-		fi; \
-		sleep 1; \
-		raw_profile_count="$$(find -L .build -path .build/index-build -prune -o -name '*.profraw' -type f -print | wc -l | tr -d ' ')"; \
-	done; \
-	if [[ "$$raw_profile_count" -eq 0 ]]; then \
-		printf 'Swift coverage profile is missing and no raw .profraw files were found\n' >&2; \
-		exit 2; \
-	fi; \
-	mkdir -p .build/codecov; \
-	find -L .build -path .build/index-build -prune -o -name '*.profraw' -type f -print0 | xargs -0 "$(SWIFT_LLVM_PROFDATA)" merge -sparse -o "$$profile"; \
-	for coverage_target in \
-		core=Sources/ComposeCore \
-		runtime-spi=Sources/ComposeRuntimeSPI \
-		provider=Sources/ComposeContainerRuntime \
-		plugin=Sources/ComposePlugin \
-		aggregate=Sources; do \
-		name="$${coverage_target%%=*}"; \
-		source="$${coverage_target#*=}"; \
-		lcov_path="coverage-$${name}.lcov"; \
-		xml_path="coverage-$${name}.xml"; \
-		"$(SWIFT_LLVM_COV)" export \
-			-format=lcov \
-			-instr-profile="$$profile" \
-			"$$test_binary" \
-			--sources "$$source" \
-			> "$$lcov_path"; \
-		$(PYTHON) Tools/coverage/lcov-to-sonarqube-generic.py "$$lcov_path" "$$xml_path"; \
-	done; \
-	cp coverage-aggregate.lcov coverage.lcov; \
-	cp coverage-aggregate.xml coverage.xml
+	$(PYTHON) Tools/coverage/export_swift.py "$(SWIFT_LLVM_COV)" "$(SWIFT_LLVM_PROFDATA)"
 
 go-test:
 	cd Tools/compose-normalizer && $(GO) test ./... -coverpkg=./... -coverprofile=coverage.out -covermode=atomic

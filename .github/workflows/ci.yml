@@ -63,7 +63,7 @@ jobs:
       matrix: ${{ steps.previous.outputs.matrix }}
       heavy: ${{ steps.filter.outputs.heavy }}
       tools: ${{ steps.filter.outputs.tools }}
-      runtime: ${{ steps.filter.outputs.runtime }}
+      runtime: ${{ steps.previous.outputs.sonar == 'true' && 'false' || steps.filter.outputs.runtime }}
       handoff: ${{ steps.filter.outputs.handoff }}
     steps:
       - name: Checkout change classifier

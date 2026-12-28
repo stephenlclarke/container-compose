@@ -42,8 +42,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # PR merge, its head and the previous PR head.
+          fetch-depth: 3
       - name: Check the tested PR archive
-        if: github.event_name == 'push'
         id: verified
         uses: ./.github/actions/verified-checks
         with:

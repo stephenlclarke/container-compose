@@ -5047,7 +5047,9 @@ formula_digest="sha256:${DIGEST}"
             coverage_start : makefile.index("go-test:", coverage_start)
         ]
 
-        self.assertEqual(coverage.count("find -L .build"), 5)
+        self.assertIn(".build/debug/codecov", coverage)
+        self.assertIn("Tools/coverage/export_swift.py", coverage)
+        self.assertNotIn("container-composePackageTests", coverage)
         self.assertNotRegex(coverage, r"find \.build(?:\s|$)")
 
     def test_release_gate_fingerprint_tracks_archive_and_parity_inputs(self) -> None:
