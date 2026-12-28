@@ -1,11 +1,11 @@
 {
   "components": {
     "container": {
-      "ref": "b6661f08e3ed54aa5c6e615e7c81c1b5f623b3ac",
+      "ref": "531781589f098f5cab85882ab8b58e7afcdf3a26",
       "repository": "stephenlclarke/container",
       "runtimeRelease": {
-        "tag": "homebrew-main-387-b6661f08e3ed",
-        "sha256": "e4edacdaa1af8b4a48edb5c74808d13f4fa0e5c4149f47fe828ce6c5bc47ebd9"
+        "tag": "homebrew-main-388-531781589f09",
+        "sha256": "26b8f16650cde11570861cbee8816e13c6da28ba2606d4f0a27f9039b7ab0853"
       }
     },
     "container-builder-shim": {
@@ -18,11 +18,11 @@
       "repository": "stephenlclarke/container-builder-shim"
     },
     "containerization": {
-      "ref": "cc3d221dd997632130d3de5f2531d23f855d7ad3",
+      "ref": "47e43a65a869e4c125d290f68db6213b6c01b54d",
       "repository": "stephenlclarke/containerization",
       "guestRuntime": {
-        "manifestSHA256": "139b4289a2777577ebf7cdfc51d75198f48328c40cc312b6821ce5d56009a015",
-        "archiveSHA256": "95c6c3badefef8234ca77f99c7063693fa30d9350ad6e541ba169fa65b46b476"
+        "manifestSHA256": "a314a9981462be3d21ae294d9e76d131d96e342debe2e289aae95eebe9289190",
+        "archiveSHA256": "0f8c9930f334d819d287de84bda985d840156687ae761b96e430cfff2390dc0c"
       }
     }
   },
