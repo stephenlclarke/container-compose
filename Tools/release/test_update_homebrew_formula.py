@@ -154,6 +154,7 @@ end
             rendered = formula.read_text(encoding="utf-8")
             self.assertNotIn('  version "', rendered)
             self.assertNotIn("signed-payload", rendered)
+            self.assertIn("  depends_on macos: :tahoe", rendered)
             self.assertIn('assert_match "0.6.68"', rendered)
             self.assertNotIn('version "0.0.0"', rendered)
 
