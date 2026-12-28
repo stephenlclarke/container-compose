@@ -498,6 +498,12 @@ CI can use the direct main base's release suite. If a permitted correction
 touches the build guide or CI workflow, it runs the affected release
 assertions before accepting that suite.
 
+Only SwiftPM downloads can use an earlier cache key. Compiled test output
+requires matching Swift sources, tests, manifests, toolchain and dependency
+pins. The verifier checks XML paths and line numbers against the checkout.
+A stale report invalidates its own profile. The Linux scanner consumes
+the verified reports from the Mac jobs.
+
 The Container download check verifies the archive and attestation on the PR.
 For that same tested tree, main checks the live release, digest, tag and
 dependency locks. Without a valid PR receipt it downloads and verifies the

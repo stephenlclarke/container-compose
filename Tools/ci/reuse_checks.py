@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import zipfile
@@ -153,6 +154,9 @@ def reports(artifact, key, directory):
         if any(not 0 < entry.file_size <= 64_000_000 for entry in archive.infolist()):
             return False
         payload = {name: archive.read(name) for name in names}
+    root = Path(__file__).resolve().parents[2]
+    validate = runpy.run_path(str(root / "Tools/coverage/validate_runtime_report.py"))["validate"]
+    validate(payload["stock.xml" if key == "stock" else "coverage.xml"], key, root)
     for name, body in payload.items():
         path = directory / key / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -263,6 +267,24 @@ def confirm_release(paths, selected):
             selected.pop("release")
 
 
+def coverage_inputs(paths, old, head):
+    """A coverage repair can retain only the untouched stock and link jobs."""
+    other = paths - CONTROLLERS - {b".github/workflows/ci.yml", b".github/workflows/prebuilt-binaries.yml",
+                                   b"Tools/coverage/validate_runtime_report.py",
+                                   b"Tools/release/verify-current-release-readiness.py",
+                                   b"Tools/release/test_verify_current_release_readiness.py",
+                                   b"Tools/release/test_container_stack_release.py", b"docs/guides/BUILD.md"}
+    if other:
+        return set()
+    def inputs(rev):
+        content = subprocess.check_output(["git", "show", f"{rev}:.github/workflows/ci.yml"])
+        marker = b"      - name: Resolve stack refs"
+        if content.count(marker) != 1:
+            raise ValueError("Unknown CI job layout")
+        return content.split(marker, 1)[0]
+    return {"stock", "link"} if inputs(old) == inputs(head) else set()
+
+
 def correction_inputs(paths, kind, old, head):
     """Exclude unknown inputs. Style and CI run independently."""
     if kind == "quality":
@@ -272,6 +294,8 @@ def correction_inputs(paths, kind, old, head):
                for path in paths):
             return {"style"}
         return set()
+    if b".github/workflows/ci.yml" in paths and b"Tools/coverage/validate_runtime_report.py" in paths:
+        return coverage_inputs(paths, old, head)
     # Only the CI suite reads the verifier and its tests. Compose does not
     # consume the family action. Source checks always validate licence headers.
     verifier = CONTROLLERS - {b".github/actions/verified-checks/action.yml"}
@@ -383,7 +407,21 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
     if (wanted & (FILES.keys() | {"release"}) and base and parents and parents[0] == base
             and re.fullmatch("[0-9a-f]{40}", base) and not tag):
         paths = changed_paths(base, sha)
-        profiles = wanted & controller_checks(paths)
+        if b".github/workflows/ci.yml" in paths and b"Tools/coverage/validate_runtime_report.py" in paths:
+            # A previous main job can itself have retained a PR report. Trace
+            # the link to its tested merge instead of inferring it from a skip.
+            profiles = wanted & coverage_inputs(paths, base, sha)
+            if profiles:
+                tree_id, *refs = subprocess.check_output(
+                    ["git", "show", "-s", "--format=%T %P", base], text=True).split()
+                if len(refs) == 2:
+                    prior = api(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={refs[1]}&per_page=1")["workflow_runs"]
+                    if prior and trusted(prior[0], refs[1], tree_id, "pull_request", "ci"):
+                        for key in inspect_run(prior[0], tree_id, refs, directory, profiles):
+                            selected[key] = prior[0]["id"]
+            profiles = set()
+        else:
+            profiles = wanted & controller_checks(paths)
         if profiles:
             base_tree = subprocess.check_output(["git", "rev-parse", f"{base}^{{tree}}"], text=True).strip()
             path = f"actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={base}&per_page=1"

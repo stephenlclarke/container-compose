@@ -62,11 +62,15 @@ class ReuseTests(unittest.TestCase):
                                        workflow_run=dict(id=42)))
             self.archive(i, rc.FILES[key])
 
-    def archive(self, i, names):
+    def archive(self, i, names, line=1):
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w") as archive:
             for name in names:
-                archive.writestr(name, "report")
+                path = ("Sources/ComposeEngineRuntime/ComposeEngineImageRuntime.swift" if i == 0
+                        else "Sources/ComposeContainerRuntime/ComposeCommitImageArchive.swift")
+                xml = (f'<coverage version="1"><file path="{path}">'
+                       f'<lineToCover lineNumber="{line}" covered="true"/></file></coverage>')
+                archive.writestr(name, xml if name.endswith(".xml") else "report")
         data = out.getvalue()
         self.data[i] = data
         self.artifacts[i+1].update(size_in_bytes=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest())
@@ -90,7 +94,7 @@ class ReuseTests(unittest.TestCase):
 
     def test_exact_merge_and_independent_jobs(self):
         self.assertEqual(set(self.select()), {"ci", "release", "stock", "enhanced", "source"})
-        self.assertEqual((self.folder / "stock/stock.xml").read_text(), "report")
+        self.assertIn("ComposeEngineImageRuntime.swift", (self.folder / "stock/stock.xml").read_text())
         self.jobs["ci"]["conclusion"] = "skipped"
         self.jobs["enhanced"]["steps"][-1]["conclusion"] = "skipped"
         self.assertEqual(set(self.select()), {"release", "stock", "source"})
@@ -350,6 +354,21 @@ class ReuseTests(unittest.TestCase):
         self.artifacts[2]["digest"] = "sha256:" + hashlib.sha256(self.data[1]).hexdigest()
         steps[-1]["conclusion"] = "skipped"
         self.assertNotIn("enhanced", self.select())
+
+    def test_stale_swift_line_rejects_only_its_own_profile(self):
+        self.archive(1, rc.FILES["enhanced"], line=999999)
+        self.assertEqual(set(self.select()), {"ci", "release", "source", "stock"})
+        self.assertFalse((self.folder / "enhanced/coverage.xml").exists())
+        self.assertIn("git -C container-compose rev-parse HEAD:Sources HEAD:Tests", CI)
+        self.assertNotIn("macos26-swiftpm-v2-", CI)
+        self.assertIn("validate_runtime_report.py enhanced coverage.xml", CI)
+
+    def test_coverage_repair_does_not_bypass_changed_stock_job(self):
+        paths = {b".github/workflows/ci.yml", b"Tools/coverage/validate_runtime_report.py"}
+        with patch.object(rc.subprocess, "check_output", side_effect=[CI.encode(), CI.encode()]):
+            self.assertEqual(rc.correction_inputs(paths, "ci", HEAD, MERGED), {"stock", "link"})
+        with patch.object(rc.subprocess, "check_output", side_effect=[CI.encode(), CI.replace("xcode-27", "new").encode()]):
+            self.assertFalse(rc.correction_inputs(paths, "ci", HEAD, MERGED))
 
     def test_only_invalid_profile_reruns(self):
         self.artifacts[1]["expired"] = True

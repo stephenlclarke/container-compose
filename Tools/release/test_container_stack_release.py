@@ -4322,6 +4322,8 @@ formula_digest="sha256:${DIGEST}"
             ci.index("- name: Enforce SonarQube failures when the service is available") :
         ]
         self.assertIn("timeout-minutes: 250", runtime_job)
+        self.assertIn("runs-on: ubuntu-24.04", runtime_job)
+        self.assertIn('scanner_flavor="linux-x64"', sonar_install)
         self.assertIn("- resolve-canonical-main", runtime_job)
         self.assertIn("continue-on-error: true", sonar)
         self.assertIn("timeout-minutes: 180", sonar)
@@ -4426,7 +4428,7 @@ formula_digest="sha256:${DIGEST}"
         self.assertLess(ci.index("merge-runtime-coverage.py"), ci.index("- name: Retain canonical Sonar inputs"))
         self.assertLess(ci.index("- name: Retain canonical Sonar inputs"), ci.index("- name: SonarQube scan"))
         self.assertIn(
-            'gpg_home="$(mktemp -d /private/tmp/container-compose-sonar-gpg.XXXXXX)"',
+            'gpg_home="$(mktemp -d /tmp/container-compose-sonar-gpg.XXXXXX)"',
             sonar_install,
         )
         self.assertIn('gpgconf --homedir "$gpg_home" --launch gpg-agent', sonar_install)
