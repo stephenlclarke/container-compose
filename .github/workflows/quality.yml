@@ -64,7 +64,12 @@ jobs:
             github.actor == 'stephenlclarke' && github.triggering_actor == 'stephenlclarke' &&
             ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
               github.event.pull_request.head.repo.full_name == github.repository &&
-              github.event.pull_request.user.login == 'stephenlclarke') ||
+              (github.event.pull_request.user.login == 'stephenlclarke' ||
+               (github.event.pull_request.user.id == 49699333 &&
+                github.event.pull_request.user.login == 'dependabot[bot]' &&
+                startsWith(github.head_ref, 'dependabot/') &&
+                github.event.action == 'synchronize' && github.event.sender.id == 22142777 &&
+                github.event.after == github.event.pull_request.head.sha))) ||
              (github.ref == 'refs/heads/main' && github.ref_protected) ||
              (github.event_name == 'push' && github.ref_type == 'tag')) }}
       style: ${{ steps.previous.outputs.style }}
@@ -122,7 +127,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - run: |
-          echo '::error::Mac tests require an owner run. Review the change and open a trusted branch in this repository.'
+          echo '::error::Mac tests require owner review. Push the reviewed Dependabot revision or use an owner branch. See docs/guides/BUILD.md.'
           exit 1
 
   swift-style:

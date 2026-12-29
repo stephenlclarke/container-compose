@@ -57,8 +57,14 @@ jobs:
       github.repository == 'stephenlclarke/container-compose' &&
       github.actor == 'stephenlclarke' && github.triggering_actor == 'stephenlclarke' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected) ||
-       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.pull_request.user.login == 'stephenlclarke'))
+       (github.event_name == 'pull_request' && github.base_ref == 'main' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (github.event.pull_request.user.login == 'stephenlclarke' ||
+         (github.event.pull_request.user.id == 49699333 &&
+          github.event.pull_request.user.login == 'dependabot[bot]' &&
+          startsWith(github.head_ref, 'dependabot/') &&
+          github.event.action == 'synchronize' && github.event.sender.id == 22142777 &&
+          github.event.after == github.event.pull_request.head.sha))))
     outputs:
       linux_run: ${{ steps.reuse.outputs.run }}
       image: ${{ steps.source.outputs.image }}
@@ -123,7 +129,7 @@ jobs:
     timeout-minutes: 60
     container: ${{ needs.source.outputs.image }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: stephenlclarke/containerization
           ref: ${{ needs.source.outputs.sha }}
@@ -208,7 +214,7 @@ jobs:
           [[ "$RUNNER_ENVIRONMENT" == self-hosted && "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]
           [[ "$RUNNER_NAME" == container-compose-release-StevesM5Pro ]]
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: stephenlclarke/containerization
           ref: ${{ needs.source.outputs.sha }}
@@ -300,7 +306,7 @@ jobs:
           [[ "$(xcodebuild -version)" == $'Xcode 27.3\nBuild version 27C47' ]]
           [[ "$(xcrun --sdk macosx --show-sdk-version)" == 27.3 ]]
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: guest-source
           repository: stephenlclarke/containerization
@@ -412,7 +418,7 @@ jobs:
     env:
       SOURCE: ${{ needs.source.outputs.sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
