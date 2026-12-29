@@ -278,7 +278,35 @@ DISTRIBUTION_ONLY = {
     b"Tools/release/runtime_reference.py",
     b"Tools/release/verify-homebrew-formula-pair.py",
     b"Tools/release/verify-published-stack.sh",
+    b"Tools/release/fetch-guest-release.sh",
+    b"Tools/release/verify_guest_release.py",
     b"scripts/CONTAINER_STACK_RELEASE.sh",
+}
+
+
+# Only these distribution inputs are independent of Tools/ci and Tools/build.
+# Keep this list explicit. A new release helper may also be a build input.
+RELEASE_SUITE_ONLY = {
+    b".github/workflows/current-demo.yml",
+    b".github/workflows/prebuilt-binaries.yml",
+    b"scripts/CONTAINER_STACK_RELEASE.sh",
+    b"docs/guides/BUILD.md",
+    b"Tools/release/container-compose.rb.in",
+    b"Tools/release/render-homebrew-stack-formulae.sh",
+    b"Tools/release/update-homebrew-formula.py",
+    b"Tools/release/test_update_homebrew_formula.py",
+    b"Tools/release/release-notes.py",
+    b"Tools/release/test_release_notes.py",
+    b"Tools/release/publish-github-release.sh",
+    b"Tools/release/test_publish_github_release.sh",
+    b"Tools/release/test_publish_github_release.py",
+    b"Tools/release/test_container_stack_release.py",
+    b"Tools/release/verify-current-release-readiness.py",
+    b"Tools/release/test_verify_current_release_readiness.py",
+    b"Tools/release/verify-published-stack.sh",
+    b"Tools/release/fetch-guest-release.sh",
+    b"Tools/release/verify_guest_release.py",
+    b"Tools/release/test_verify_guest_release.py",
 }
 
 
@@ -305,11 +333,7 @@ def controller_checks(paths):
                                                        b"Tools/coverage/test_", b"docs/guides/"))
            for path in other):
         return set()
-    if paths and paths <= {b"Tools/release/container-compose.rb.in",
-                           b"Tools/release/test_update_homebrew_formula.py",
-                           b"Tools/release/render-homebrew-stack-formulae.sh",
-                           b"Tools/release/update-homebrew-formula.py"}:
-        # Only the release suite executes the formula updater and renderer.
+    if paths and paths <= RELEASE_SUITE_ONLY:
         return set(FILES) | {"ci"}
     return set(FILES) | ({"release"} if other <= {b"docs/guides/BUILD.md"} else set())
 
@@ -366,11 +390,7 @@ def correction_inputs(paths, kind, old, head):
         return set()
     if coverage_repair(paths):
         return coverage_inputs(paths, old, head)
-    # Changes confined to the Homebrew release recipe leave the CI suite
-    # intact. Still require source checks and the release suite on this head.
-    recipe = {b"Tools/release/render-homebrew-stack-formulae.sh",
-              b"Tools/release/container-compose.rb.in", b"Tools/release/test_container_stack_release.py"}
-    if paths and paths <= recipe:
+    if paths and paths <= RELEASE_SUITE_ONLY:
         return {"ci", "stock", "enhanced", "link"}
     if paths & DISTRIBUTION_ONLY:
         return {"stock", "enhanced", "link"} if FILES.keys() <= controller_checks(paths) else set()
@@ -579,7 +599,7 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
             selected.pop("sonar")
     # A controller-only PR can use the previous protected main checks.
     # This is deliberately limited to the direct base, never a branch name.
-    if (wanted & (FILES.keys() | {"release"}) and base and parents and parents[0] == base
+    if (wanted & (FILES.keys() | set(SUITES)) and base and parents and parents[0] == base
             and re.fullmatch("[0-9a-f]{40}", base) and not tag):
         paths = changed_paths(base, sha)
         if coverage_repair(paths):
