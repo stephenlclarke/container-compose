@@ -548,6 +548,12 @@ workflow must also leave preflight and all subsequent jobs unchanged.
 An explicit package dispatch still targets the exact requested commit.
 Stable promotion always requires Current for that exact commit.
 
+When only `Package.resolved` or `Tools/static-sdk/sdk.lock.json` changes,
+CI can reuse the verified stock report from the direct main base. The stock
+job replaces the enhanced lock with `Package.stock.resolved` before it
+runs SwiftPM. Changes to the reuse policy, its tests and this guide can
+accompany the lock update. CI still checks the enhanced runtime and SDK.
+
 A change to the workflow, source, lock files or pinned toolchain changes
 the tree. For edits limited to listed controller tests, release automation
 and guide text, CI can reuse the direct main base's runtime reports.

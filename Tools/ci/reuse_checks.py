@@ -262,6 +262,12 @@ def changed_paths(base, sha):
 
 def controller_checks(paths):
     """Keep main results only for profiles independent of every changed file."""
+    # The stock job replaces Package.resolved with Package.stock.resolved
+    # before SwiftPM runs and never links the enhanced static SDK.
+    enhanced_locks = {b"Package.resolved", b"Tools/static-sdk/sdk.lock.json"}
+    policy = {b"Tools/ci/reuse_checks.py", b"Tools/ci/test_reuse_checks.py", b"docs/guides/BUILD.md"}
+    if paths & enhanced_locks and paths <= enhanced_locks | policy:
+        return {"stock"}
     other = paths - CONTROLLERS
     allowed = {b"Tools/release/stable-release-preflight.py",
                b"Tools/release/container-compose.rb.in",

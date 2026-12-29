@@ -233,6 +233,18 @@ class ReuseTests(unittest.TestCase):
                                  base=BASE, is_pr=True)
         self.assertEqual(set(selected), {"stock", "release"})
 
+    def test_enhanced_lock_updates_only_retain_stock(self):
+        locks = {b"Package.resolved", b"Tools/static-sdk/sdk.lock.json"}
+        for lock in locks:
+            self.assertEqual(rc.controller_checks({lock}), {"stock"})
+        self.assertEqual(rc.controller_checks(locks), {"stock"})
+        changes = locks | {b"Tools/ci/reuse_checks.py", b"Tools/ci/test_reuse_checks.py", b"docs/guides/BUILD.md"}
+        self.assertEqual(rc.controller_checks(changes), {"stock"})
+        for path in (b"Package.stock.resolved", b"Package.swift", b"Tools/compose-normalizer/go.mod",
+                     b".github/workflows/ci.yml", b"Makefile", b"Sources/main.swift", b"unknown"):
+            with self.subTest(path=path):
+                self.assertFalse(rc.controller_checks(changes | {path}))
+
     def test_unrecognised_runtime_inputs_invalidate_both_profiles(self):
         for path in ("Sources/a.swift", "Package.stock.resolved", "Tools/release/stack-refs.json",
                      ".github/workflows/ci.yml", "Makefile", "new-driver", "Tests/t.swift"):
