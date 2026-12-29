@@ -263,6 +263,9 @@ def changed_paths(base, sha):
 # These exact paths distribute or inspect finished archives. Neither Swift
 # profile executes them. Changes still require source and tooling checks.
 DISTRIBUTION_ONLY = {
+    b"Tools/release/commit-homebrew.py",
+    b"Tools/release/verify-release-inputs.sh",
+    b"Tools/release/verify-developer-id-archive.sh",
     b"Tools/build/test_stack_make.py",
     b"Tools/release/release_components.py",
     b".github/workflows/stable-release-gate.yml",
@@ -313,6 +316,30 @@ RELEASE_SUITE_ONLY = {
     b"Tools/release/verify_guest_release.py",
     b"Tools/release/test_verify_guest_release.py",
 }
+
+
+def runtime_checks(paths, base, head):
+    """A change confined to final report processing cannot change either runtime build."""
+    workflow = b".github/workflows/ci.yml"
+    if workflow not in paths:
+        return controller_checks(paths)
+    remaining = paths - {workflow}
+    if not remaining or not FILES.keys() <= controller_checks(remaining):
+        return set()
+
+    def inputs(rev):
+        content = subprocess.check_output(["git", "show", f"{rev}:.github/workflows/ci.yml"])
+        start, end = b"\n  validate_runtime:\n", b"\n  resolve-canonical-main:\n"
+        if content.count(start) != 1 or content.count(end) != 1 or content.index(start) >= content.index(end):
+            return None
+        prefix, tail = content.split(start)
+        report, suffix = tail.split(end)
+        if any(line.startswith(b"  ") and line[2:3].isalpha() for line in report.splitlines()):
+            return None
+        return prefix, suffix
+
+    current = inputs(head)
+    return set(FILES) if current and inputs(base) == current else set()
 
 
 def controller_checks(paths):
@@ -629,7 +656,7 @@ def select(workflow, sha, tree, parents, directory, tag, *, base=None, is_pr=Fal
                             selected[key] = prior[0]["id"]
             profiles = set()
         else:
-            profiles = wanted & controller_checks(paths)
+            profiles = wanted & runtime_checks(paths, base, sha)
         if profiles:
             base_tree = subprocess.check_output(["git", "rev-parse", f"{base}^{{tree}}"], text=True).strip()
             path = f"actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={base}&per_page=1"

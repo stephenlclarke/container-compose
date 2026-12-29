@@ -122,6 +122,27 @@ class VerifyDeveloperIDArchiveTests(unittest.TestCase):
             "FILE_COMMAND": str(file_command),
         }
 
+    def test_required_host_is_unique_regular_executable_and_signed(self):
+        for names, mode, valid in [
+            (["./bin/container"], 0o755, True),
+            (["./bin/other"], 0o755, False),
+            (["./bin/container"], 0o644, False),
+            (["./bin/container", "bin/container"], 0o755, False),
+        ]:
+            with self.subTest(names=names, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive = root / "host.tar.gz"
+                with tarfile.open(archive, "w:gz") as package:
+                    for name in names:
+                        member = tarfile.TarInfo(name)
+                        member.mode = mode
+                        package.addfile(member)
+                result = subprocess.run(
+                    ["bash", str(SCRIPT), str(archive), "--require-container"],
+                    env=self.make_tools(root), capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+
     def run_script(
         self, archive: Path, environment: dict[str, str]
     ) -> subprocess.CompletedProcess[str]:

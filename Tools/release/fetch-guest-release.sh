@@ -40,6 +40,13 @@ curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
   -o "$authority_root/guest-runtime.json"
 run_id="$(python3 "$tools/verify_guest_release.py" "$lock" \
   "$containerization_ref" "$authority_root" --preflight-release "$authority_root/release.json")"
+if [[ "$mode" == --archive ]]; then
+  archive="$authority_root/vminit.oci.tar"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+    "https://github.com/$repo/releases/download/$tag/vminit.oci.tar" -o "$archive" &
+  archive_pid=$!
+  trap 'wait "$archive_pid" || true' EXIT
+fi
 producer="$(jq -er '.build | split("/")[3:5] | join("/")' "$authority_root/guest-runtime.json")"
 if [[ "$producer" == stephenlclarke/container-compose ]]; then
   workflow="$producer/.github/workflows/guest-producer.yml"
@@ -69,9 +76,8 @@ fi
 if [[ "$mode" == --metadata ]]; then
   exit 0
 fi
-archive="$authority_root/vminit.oci.tar"
-curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
-  "https://github.com/$repo/releases/download/$tag/vminit.oci.tar" -o "$archive"
+wait "$archive_pid"
+trap - EXIT
 python3 "$tools/verify_guest_release.py" "$lock" "$containerization_ref" "$authority_root" >/dev/null
 if [[ "$producer" == stephenlclarke/container-compose ]]; then
   gh attestation verify "$archive" --repo "$producer" \

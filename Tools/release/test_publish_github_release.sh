@@ -29,16 +29,18 @@ set -Eeuo pipefail
 
 # A sequential implementation times out at this barrier. Exercise each phase
 # separately and check the parent drains the other worker after a failure.
-if [[ "${BARRIER_PHASE:-}" == "$2" && "$1" == release ]]; then
-  touch "$MOCK_GH_CALLS.$2.$$"
+phase=$2
+if [[ "$1" == api && "$2" == */releases/assets/* ]]; then phase=download; fi
+if [[ "${BARRIER_PHASE:-}" == "$phase" ]]; then
+  touch "$MOCK_GH_CALLS.$phase.$$"
   for attempt in {1..100}; do
-    workers=("$MOCK_GH_CALLS.$2."*)
+    workers=("$MOCK_GH_CALLS.$phase."*)
     if (( ${#workers[@]} == 2 )); then break; fi
     sleep 0.03
   done
   (( ${#workers[@]} == 2 )) || exit 31
   if [[ "${FAIL_TRANSFER:-}" == true ]]; then
-    if [[ "$*" == *".sha256"* ]]; then exit 32; fi
+    if [[ "$*" == *".sha256"* || "$2" == */assets/2 ]]; then exit 32; fi
     sleep 0.1
     touch "$MOCK_GH_CALLS.drained"
   fi
@@ -48,6 +50,10 @@ if [[ "$1" == "api" ]]; then
   if [[ " $* " == *" --silent "* ]]; then
     printf 'release lookup must preserve the response body\n' >&2
     exit 64
+  fi
+  if [[ "$2" == */releases/assets/* ]]; then
+    cat "$MOCK_DOWNLOAD_CONTENT_FILE"
+    exit 0
   fi
   if [[ "$2" == */releases/latest ]]; then
     printf '%s\n' "${MOCK_LATEST_TAG:-1.2.3}"
@@ -92,15 +98,19 @@ if [[ "$1" == "release" && "$2" == "view" ]]; then
     if [[ "${MOCK_RELEASE_STATE}" == "exists" || -f "${MOCK_PUBLISHED_FILE}" ]]; then
       draft=false
     else
-      draft="${MOCK_FINAL_DRAFT_STATE:-true}"
+      draft=true
+      if (( view_count >= 3 )) || [[ " $* " == *"isDraft,tagName,targetCommitish"* ]]; then
+        draft="${MOCK_FINAL_DRAFT_STATE:-true}"
+      fi
     fi
     body_json="$(jq -cn --arg body "${MOCK_PUBLISHED_BODY:-}" '$body')"
-    printf '{"isDraft":%s,"isImmutable":%s,"isPrerelease":%s,"tagName":"%s","targetCommitish":"0123456789012345678901234567890123456789","name":"%s","body":%s,"assets":[' \
+    printf '{"databaseId":123,"isDraft":%s,"isImmutable":%s,"isPrerelease":%s,"tagName":"%s","targetCommitish":"0123456789012345678901234567890123456789","name":"%s","body":%s,"assets":[' \
       "${draft}" "${MOCK_PUBLISHED_IMMUTABLE:-true}" \
       "${MOCK_PUBLISHED_PRERELEASE:-false}" "${MOCK_PUBLISHED_TAG:-1.2.3}" \
       "${MOCK_PUBLISHED_NAME:-1.2.3}" "${body_json}"
     separator=""
-    while IFS= read -r name; do
+    asset_id=0
+    while IFS= read -r name || [[ -n "$name" ]]; do
       [[ -n "${name}" ]] || continue
       if [[ -n "${MOCK_FINAL_DIGEST_MISMATCH:-}" && \
         "${name}" == "${MOCK_FINAL_DIGEST_MISMATCH}" ]]; then
@@ -109,8 +119,10 @@ if [[ "$1" == "release" && "$2" == "view" ]]; then
         asset_digest="${digest}"
       fi
       printf '%s' "${separator}"
-      jq -cn --arg name "${name}" --arg digest "sha256:${asset_digest}" \
-        '{name: $name, digest: $digest}'
+      (( asset_id+=1 ))
+      if (( view_count == 3 )) && [[ "${MOCK_NEW_ID:-}" == true ]]; then ((asset_id+=100)); fi
+      jq -cn --arg url "https://api.github.com/repos/stephenlclarke/container-compose/releases/assets/$asset_id" --arg name "${name}" --arg digest "sha256:${asset_digest}" \
+        '{name: $name, digest: $digest, size: 0, apiUrl: $url}'
       separator=,
     done < "${MOCK_REMOTE_STATE}"
     printf ']}\n'
@@ -589,3 +601,10 @@ for phase in upload download; do
   fi
   [[ -f "$calls.drained" && ! -e "$calls.published" ]]
 done
+
+calls="$temporary_directory/replaced-id.calls"
+if MOCK_NEW_ID=true run_publisher branch missing "$calls" "" stage; then
+  printf 'asset replacement during readback unexpectedly succeeded\n' >&2
+  exit 1
+fi
+[[ ! -e "$calls.published" ]]

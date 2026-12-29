@@ -635,6 +635,11 @@ jobs:
 
   validate_runtime:
     name: Validate Runtime
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      attestations: read
     needs:
       - changes
       - enhanced_runtime
@@ -935,11 +940,26 @@ jobs:
               exit 75
             fi
           fi
+          guest_pid=''
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
+                "$GITHUB_REF_PROTECTED" == true && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]; then
+            guest_root="$(mktemp -d "$RUNNER_TEMP/guest.XXXXXXXX")"
+            env -u SONAR_TOKEN timeout 180 bash Tools/release/fetch-guest-release.sh \
+              Tools/release/stack-refs.json "$guest_root" &
+            guest_pid=$!
+          fi
           candidate_status=0
           set +e
           run_bounded_sonar_scan
           candidate_status="$?"
           set -e
+          if [[ -n "$guest_pid" ]]; then
+            if wait "$guest_pid"; then
+              echo 'guest_verified=true' >> "$GITHUB_OUTPUT"
+            else
+              echo '::warning::Publication must verify the guest archive in full.'
+            fi
+          fi
 
           if [[ "${GITHUB_REF_TYPE}" == "tag" && "${RESTORE_CANONICAL_MAIN}" == "true" ]]; then
             restore_status=0
@@ -981,6 +1001,10 @@ jobs:
           (github.ref == 'refs/heads/main' || github.ref_type == 'tag') &&
           steps.sonar_scan.outcome == 'success'
         run: printf 'SonarQube analysis completed successfully.\n'
+
+      - name: Verified pinned guest archive and provenance
+        if: steps.sonar_scan.outcome == 'success' && steps.sonar_scan.outputs.guest_verified == 'true'
+        run: echo "Verified pinned guest for $GITHUB_SHA on attempt $GITHUB_RUN_ATTEMPT."
 
       - name: Enforce SonarQube failures when the service is available
         if: >

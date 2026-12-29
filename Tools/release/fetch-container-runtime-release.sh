@@ -76,7 +76,9 @@ if [[ -n "${CONTAINER_ARCHIVE_CACHE:-}" && -f "$CONTAINER_ARCHIVE_CACHE/$pinned_
 else
     gh release download "$tag" --repo "$producer" --pattern "$asset" --dir "$scratch"
 fi
+hash_start=$SECONDS
 actual_sha="$(shasum -a 256 "$archive" | awk '{print $1}')"
+printf 'Container SHA-256 took %ss\n' "$((SECONDS - hash_start))" >&2
 if [[ "$actual_sha" != "$pinned_sha" ]]; then
     printf 'Container archive does not match its reviewed SHA-256.\n' >&2
     exit 1

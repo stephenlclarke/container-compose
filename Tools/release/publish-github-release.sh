@@ -502,7 +502,11 @@ verify_published_release() {
   local snapshot remote_assets remote_names latest_tag remote_tag_sha
   snapshot="$("${GH}" release view "${RELEASE_TAG}" \
     --repo "${RELEASE_REPOSITORY}" \
-    --json isDraft,isImmutable,isPrerelease,tagName,targetCommitish,name,body,assets)"
+    --json databaseId,isDraft,isImmutable,isPrerelease,tagName,targetCommitish,name,body,assets)"
+  if [[ -n "${2:-}" && "$(jq -r .databaseId <<<"$snapshot")" != "$2" ]]; then
+    printf 'published release ID changed\n' >&2
+    return 1
+  fi
   validate_published_release_metadata "${snapshot}"
 
   remote_assets="$(jq -r '.assets[] | [.name, (.digest // "")] | @tsv' \
@@ -536,28 +540,53 @@ verify_published_release() {
   fi
 }
 
-# Transfer at most two files at once. Wait for both children on failure so
-# recovery never races a writer. Only the parent may change draft state.
+# The package is first. Refill either slot as soon as a child finishes.
+# Always reap every outstanding writer before returning a failure.
 transfer_draft_assets() {
-  local operation="$1" pid status asset
+  local operation=$1 pid status=0
   shift
-  local -a workers=()
-  while (( $# )); do
-    workers=()
-    for asset in "${@:1:2}"; do
-      "$operation" "$asset" &
-      workers+=("$!")
+  local -A workers=()
+  while (( $# || ${#workers[@]} )); do
+    while (( $# && !status && ${#workers[@]} < 2 )); do
+      "$operation" "$1" &
+      workers[$!]=$1
+      shift
     done
-    status=0
-    for pid in "${workers[@]}"; do
-      wait "$pid" || status=1
-    done
-    if (( status != 0 )); then
-      printf 'draft transfer failed during %s\n' "$operation" >&2
-      return 1
+    (( ${#workers[@]} )) || break
+    if wait -n -p pid "${!workers[@]}" 2>/dev/null; then
+      :
+    elif [[ -n "${pid:-}" ]]; then
+      status=1
+    else
+      # A very short job may have already left Bash's active job list.
+      for pid in "${!workers[@]}"; do
+        wait "$pid" || status=1
+        break
+      done
     fi
-    shift "${#workers[@]}"
+    unset 'workers[$pid]'
   done
+  if (( status )); then
+    printf 'draft transfer failed during %s\n' "$operation" >&2
+    return 1
+  fi
+}
+
+draft_inventory() {
+  "$GH" release view "$RELEASE_TAG" --repo "$RELEASE_REPOSITORY" \
+    --json databaseId,isDraft,tagName,assets |
+    jq -ce --arg tag "$RELEASE_TAG" --arg prefix "https://api.github.com/repos/$RELEASE_REPOSITORY/releases/assets/" '
+      select(.isDraft == true and .tagName == $tag and (.databaseId | type == "number")) |
+      {id:.databaseId, assets: [.assets[] | {name,size,digest,apiUrl}] | sort_by(.name)} |
+      select(all(.assets[]; (.apiUrl | startswith($prefix)) and
+        (.apiUrl | ltrimstr($prefix) | test("^[1-9][0-9]*$")) and (.size | type == "number")))'
+}
+
+download_by_id() {
+  local inventory=$1 name=$2 output=$3 id
+  id=$(jq -er --arg name "$name" '.assets[] | select(.name==$name) | .apiUrl | split("/")[-1]' <<<"$inventory") || return 1
+  [[ "$id" =~ ^[1-9][0-9]*$ ]] || return 1
+  "$GH" api "repos/$RELEASE_REPOSITORY/releases/assets/$id" -H 'Accept: application/octet-stream' > "$output"
 }
 
 upload_draft_asset() {
@@ -567,8 +596,14 @@ upload_draft_asset() {
 verify_draft_asset() {
   local asset="$1" name="${1##*/}" downloaded digest
   downloaded="$verification/$name"
-  "$GH" release download "$RELEASE_TAG" --repo "$RELEASE_REPOSITORY" \
-    --pattern "$name" --dir "$verification" || return 1
+  if [[ -f "$temporary/$name" ]] && jq -e --argjson prior "$initial" --arg name "$name" '
+      .id == $prior.id and
+      ([.assets[] | select(.name==$name)] == [$prior.assets[] | select(.name==$name)]) and
+      any(.assets[]; .name==$name and (.digest | test("^sha256:[0-9a-f]{64}$")))' <<<"$uploaded" >/dev/null; then
+    downloaded="$temporary/$name"
+  else
+    download_by_id "$uploaded" "$name" "$downloaded" || return 1
+  fi
   digest=$(shasum -a 256 "$asset" | awk '{print $1}') || return 1
   if [[ ! -f "$downloaded" || -L "$downloaded" || ! "$digest" =~ ^[0-9a-f]{64}$ ||
         "$(shasum -a 256 "$downloaded" | awk '{print $1}')" != "$digest" ]]; then
@@ -579,7 +614,7 @@ verify_draft_asset() {
 
 reconcile_release_draft() {
   local temporary verification final_snapshot remote_names remote_assets
-  local expected_names asset name downloaded
+  local expected_names asset name downloaded initial uploaded
   local missing_assets=()
   local draft_recreated=false
   if [[ "$("${GIT}" rev-list -n 1 "refs/tags/${RELEASE_TAG}")" != "${PUBLISH_SHA}" ]]; then
@@ -587,8 +622,8 @@ reconcile_release_draft() {
       "${RELEASE_TAG}" >&2
     return 1
   fi
-  remote_names="$("${GH}" release view "${RELEASE_TAG}" \
-    --repo "${RELEASE_REPOSITORY}" --json assets --jq '.assets[].name')"
+  initial=$(draft_inventory)
+  remote_names=$(jq -r '.assets[].name' <<<"$initial")
   expected_names=""
   for asset in "${release_assets[@]}"; do
     name="$(basename "${asset}")"
@@ -611,8 +646,7 @@ reconcile_release_draft() {
   for asset in "${release_assets[@]}"; do
     name="$(basename "${asset}")"
     if grep -Fqx "${name}" <<<"${remote_names}"; then
-      "${GH}" release download "${RELEASE_TAG}" --repo "${RELEASE_REPOSITORY}" \
-        --pattern "${name}" --dir "${temporary}"
+      download_by_id "$initial" "$name" "$temporary/$name"
       downloaded="${temporary}/${name}"
       if [[ ! -f "${downloaded}" ]] || \
         [[ "$(shasum -a 256 "${downloaded}" | awk '{print $1}')" != \
@@ -638,17 +672,19 @@ reconcile_release_draft() {
     fi
   done
   transfer_draft_assets upload_draft_asset "${missing_assets[@]}" || return 1
-  remote_names="$("${GH}" release view "${RELEASE_TAG}" \
-    --repo "${RELEASE_REPOSITORY}" --json assets --jq '.assets[].name')"
+  uploaded=$(draft_inventory)
+  if [[ "$draft_recreated" != true && "$(jq -r .id <<<"$initial")" != "$(jq -r .id <<<"$uploaded")" ]]; then
+    printf 'release draft was replaced during upload\n' >&2
+    return 1
+  fi
+  remote_names=$(jq -r '.assets[].name' <<<"$uploaded")
   validate_release_draft_asset_names "${remote_names}" "${expected_names}" true
   verification="$(mktemp -d \
     "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-draft-final.XXXXXX")"
   transfer_draft_assets verify_draft_asset "${release_assets[@]}" || return 1
-  final_snapshot="$("${GH}" release view "${RELEASE_TAG}" \
-    --repo "${RELEASE_REPOSITORY}" --json isDraft,assets)"
-  if [[ "$(jq -r '.isDraft' <<<"${final_snapshot}")" != true ]]; then
-    printf 'release is no longer a draft before publication: %s\n' \
-      "${RELEASE_TAG}" >&2
+  final_snapshot=$(draft_inventory)
+  if [[ "$final_snapshot" != "$uploaded" ]]; then
+    printf 'draft or assets changed during readback\n' >&2
     return 1
   fi
   remote_assets="$(jq -r '.assets[] | [.name, (.digest // "")] | @tsv' \
@@ -660,7 +696,7 @@ reconcile_release_draft() {
     --target "${RELEASE_TARGET_COMMITISH}" --title "${RELEASE_TITLE}" \
     --notes-file "${RELEASE_NOTES_FILE}" \
     --draft=false "${release_flags[@]}"
-  verify_published_release "${expected_names}"
+  verify_published_release "${expected_names}" "$(jq -r .id <<<"$uploaded")"
 }
 
 if [[ "${published_release_state}" == "draft" ]]; then

@@ -96,6 +96,16 @@ class ReuseTests(unittest.TestCase):
         with patch.object(rc, "api", self.api):
             return rc.select("ci", MERGED, TREE, [BASE, HEAD], self.folder, tag)
 
+    def test_only_final_report_edits_can_retain_runtime_reports(self):
+        paths = {b".github/workflows/ci.yml", b"Tools/release/verify-release-inputs.sh"}
+        old = b"jobs:\n  stock_runtime:\n  validate_runtime:\n    run: old\n  resolve-canonical-main:\n"
+        for change, allowed in [(b"new", True), (b"new\n  extra:", False)]:
+            with patch.object(subprocess, "check_output", side_effect=[old, old.replace(b"old", change)]):
+                self.assertEqual(rc.runtime_checks(paths, "base", "head"), set(rc.FILES) if allowed else set())
+        with patch.object(subprocess, "check_output", side_effect=[old, old.replace(b"stock", b"modified")]):
+            self.assertFalse(rc.runtime_checks(paths, "base", "head"))
+        self.assertFalse(rc.runtime_checks(paths | {b"Package.swift"}, "base", "head"))
+
     def test_exact_merge_and_independent_jobs(self):
         self.assertEqual(set(self.select()), {"ci", "release", "stock", "enhanced", "source"})
         self.assertIn("ComposeEngineImageRuntime.swift", (self.folder / "stock/stock.xml").read_text())
