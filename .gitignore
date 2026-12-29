@@ -24,4 +24,6 @@ coverage.out
 *.profraw
 .scannerwork/
 Tools/compose-normalizer/compose-normalizer
+Tools/compose-normalizer/compose-volume-initializer-linux-arm64
+Tools/compose-normalizer/compose-volume-initializer-linux-amd64
 _site/

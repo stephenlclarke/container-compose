@@ -280,6 +280,14 @@ class ReuseTests(unittest.TestCase):
                 self.assertFalse(rc.controller_checks(paths | {changed}))
                 self.assertFalse(rc.correction_inputs(paths | {changed}, "ci", HEAD, MERGED))
 
+    def test_component_packaging_keeps_only_independent_stock_results(self):
+        files = {b"Makefile", b".gitignore", b"Tools/release/release_components.py",
+                 b".github/workflows/prebuilt-binaries.yml", b"Tools/release/test_release_components.py"}
+        self.assertEqual(rc.controller_checks(files), {"stock"})
+        for path in (b"Package.stock.resolved", b"Sources/App.swift", b"Tools/compose-normalizer/main.go",
+                     b".github/workflows/ci.yml", b"unknown"):
+            self.assertFalse(rc.controller_checks(files | {path}))
+
     def test_enhanced_lock_updates_only_retain_stock(self):
         locks = {b"Package.resolved", b"Tools/static-sdk/sdk.lock.json"}
         for lock in locks:

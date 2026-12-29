@@ -47,7 +47,7 @@ CONTAINER_COMPOSE_BUILD_PROFILE ?= enhanced
 SWIFT_RELEASE_FLAGS ?=
 GO ?= go
 GO_RELEASE_ENV ?= CGO_ENABLED=0
-GO_RELEASE_BUILD_FLAGS ?= -trimpath
+GO_RELEASE_BUILD_FLAGS ?= -trimpath -buildvcs=false
 GO_RELEASE_LDFLAGS ?= -s -w
 CODESIGN ?= codesign
 CODESIGN_OPTS ?= --force --sign - --timestamp=none
@@ -2579,12 +2579,20 @@ package-retained:
 		PACKAGE_RETAINED_RECEIPT="$(STACK_RETAINED_ROOT)/pins/release/container-compose.json"
 
 package-release: PACKAGE_BUILD_CONFIGURATION = release
-package-release: build-release go-build
+package-release: build-release go-normalizer-build go-volume-build
 	$(MAKE) package-built PACKAGE_BUILD_CONFIGURATION="$(PACKAGE_BUILD_CONFIGURATION)"
 
 package-debug: PACKAGE_BUILD_CONFIGURATION = debug
-package-debug: build go-build
+package-debug: build go-normalizer-build go-volume-build
 	$(MAKE) package-built PACKAGE_BUILD_CONFIGURATION="$(PACKAGE_BUILD_CONFIGURATION)"
+
+# Current uses a clean, isolated output directory populated by the compiler
+# or by verified components from an immutable release.
+ifneq ($(strip $(RELEASE_COMPONENTS)),)
+override GO_RELEASE_BINARY := $(RELEASE_COMPONENTS)/compose-normalizer
+override VOLUME_INITIALIZER_ARM64 := $(RELEASE_COMPONENTS)/compose-volume-initializer-linux-arm64
+override VOLUME_INITIALIZER_AMD64 := $(RELEASE_COMPONENTS)/compose-volume-initializer-linux-amd64
+endif
 
 package-built:
 	rm -rf "$(DIST_DIR)"
@@ -2599,9 +2607,9 @@ ifneq ($(strip $(PACKAGE_RETAINED_RECEIPT)),)
 else
 	$(MAKE) go-release-check
 	mkdir -p "$(DIST_DIR)/compose/bin" "$(DIST_DIR)/compose/resources/volume-initializer"
-	cp ".build/$(PACKAGE_BUILD_CONFIGURATION)/compose" "$(DIST_DIR)/compose/bin/compose"
+	cp "$(if $(RELEASE_COMPONENTS),$(RELEASE_COMPONENTS),.build/$(PACKAGE_BUILD_CONFIGURATION))/compose" "$(DIST_DIR)/compose/bin/compose"
 	cp config.toml "$(DIST_DIR)/compose/config.toml"
-	cp Tools/compose-normalizer/compose-normalizer "$(DIST_DIR)/compose/resources/compose-normalizer"
+	cp "$(GO_RELEASE_BINARY)" "$(DIST_DIR)/compose/resources/compose-normalizer"
 	cp "$(VOLUME_INITIALIZER_ARM64)" "$(DIST_DIR)/compose/resources/volume-initializer/compose-volume-initializer-linux-arm64"
 	cp "$(VOLUME_INITIALIZER_AMD64)" "$(DIST_DIR)/compose/resources/volume-initializer/compose-volume-initializer-linux-amd64"
 	cp "$(PLUGIN_ICON)" "$(DIST_DIR)/compose/resources/container-compose-icon.png"
@@ -2620,19 +2628,25 @@ else
 		--compose-go-version "$(COMPOSE_GO_VERSION)" \
 		--runtime-profile "$(CONTAINER_COMPOSE_BUILD_PROFILE)"
 endif
+ifneq ($(strip $(RELEASE_COMPONENTS)),)
+	$(PYTHON) Tools/release/release_components.py seal "$(RELEASE_COMPONENTS)" "$(DIST_DIR)" $(CODESIGN_OPTS)
+else
 	$(CODESIGN) $(CODESIGN_OPTS) \
 		--identifier io.github.stephenlclarke.container-compose \
 		"$(DIST_DIR)/compose/bin/compose"
 	$(CODESIGN) $(CODESIGN_OPTS) \
 		--identifier io.github.stephenlclarke.container-compose.normalizer \
 		"$(DIST_DIR)/compose/resources/compose-normalizer"
+endif
 	$(CODESIGN) --verify --strict --verbose=2 "$(DIST_DIR)/compose/bin/compose"
 	$(CODESIGN) --verify --strict --verbose=2 \
 		"$(DIST_DIR)/compose/resources/compose-normalizer"
 	tar -czf "$(PLUGIN_ARCHIVE)" -C "$(DIST_DIR)" compose
-	tar -tzf "$(PLUGIN_ARCHIVE)" | grep -Fx 'compose/resources/container-compose-icon.png' >/dev/null
-	tar -tzf "$(PLUGIN_ARCHIVE)" | grep -Fx 'compose/resources/volume-initializer/compose-volume-initializer-linux-arm64' >/dev/null
-	tar -tzf "$(PLUGIN_ARCHIVE)" | grep -Fx 'compose/resources/volume-initializer/compose-volume-initializer-linux-amd64' >/dev/null
+	tar -tzf "$(PLUGIN_ARCHIVE)" | awk '\
+		$$0 == "compose/resources/container-compose-icon.png" { icon++ } \
+		$$0 == "compose/resources/volume-initializer/compose-volume-initializer-linux-arm64" { arm++ } \
+		$$0 == "compose/resources/volume-initializer/compose-volume-initializer-linux-amd64" { amd++ } \
+		END { exit !(icon == 1 && arm == 1 && amd == 1) }'
 	$(PYTHON) Tools/release/write-sha256-sidecar.py "$(PLUGIN_ARCHIVE)"
 
 coverage-tools-syntax: coverage-source-syntax coverage-release-syntax coverage-ci-syntax
