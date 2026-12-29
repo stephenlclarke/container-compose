@@ -308,6 +308,10 @@ jobs:
 
   release-gate:
     name: Run Hosted Release Gate
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
     needs: resolve-candidate
     if: github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: [self-hosted, macOS, ARM64, compose-mbp]

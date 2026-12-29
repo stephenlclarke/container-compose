@@ -295,6 +295,21 @@ class ReleaseStateTests(unittest.TestCase):
         self.assertEqual(state["actions"][0]["name"], "upload-missing-assets")
         self.assertIn("side_effects", state["actions"][0])
 
+    def test_published_linked_stack_does_not_request_guest_reupload(self):
+        lock = "stack-refs.json"
+        guest = "container-vminit-arm64.oci.tar"
+        pair = {guest, guest + ".sha256"}
+        linked = set(MODULE.expected_inventory([lock], MODULE.EXPECTED_DRAFT_ASSETS))
+        for added, missing in ((set(), set()), (pair, set()), ({guest}, {guest + ".sha256"}),
+                               ({guest + ".sha256"}, {guest})):
+            release = dict(draft=False, prerelease=False, id=42,
+                           assets=[dict(name=name) for name in linked | added])
+            with mock.patch.object(MODULE.subprocess, "run", return_value=self.completed(release)):
+                observed = MODULE.remote_release("owner/repo", "1.2.3", False)
+            self.assertEqual(set(observed["missing_assets"]), missing)
+        self.assertTrue(pair <= set(MODULE.expected_inventory([], MODULE.EXPECTED_RELEASE_ASSETS)))
+        self.assertFalse(pair & set(MODULE.expected_inventory([lock], MODULE.EXPECTED_RETAINED_ASSETS)))
+
     def test_linked_inventory_needs_the_verified_lock_instead_of_a_mirror(self) -> None:
         lock = SCRIPT.with_name("stack-refs.json")
         expected = MODULE.expected_inventory(["stack-refs.json"], MODULE.EXPECTED_DRAFT_ASSETS)

@@ -261,6 +261,12 @@ class ReuseTests(unittest.TestCase):
                                  base=BASE, is_pr=True)
         self.assertEqual(set(selected), {"stock", "release"})
 
+    def test_stable_recovery_reuses_only_independent_checks(self):
+        paths = {b"Tools/release/release-state.py", b"Tools/release/test_release_state.py"}
+        self.assertEqual(rc.controller_checks(paths), {"stock", "enhanced", "ci"})
+        paths.add(b".github/workflows/stable-release-gate.yml")
+        self.assertEqual(rc.controller_checks(paths), {"stock", "enhanced"})
+
     def test_archive_distribution_changes_keep_only_verified_runtime_profiles(self):
         paths = rc.DISTRIBUTION_ONLY | {
             b".github/workflows/prebuilt-binaries.yml", b"Tools/release/test_container_stack_release.py",
