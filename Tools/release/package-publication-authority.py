@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import runpy
 import hashlib
 import json
 from pathlib import Path
@@ -116,8 +117,19 @@ def verify_formula(
     repository: str,
     tag: str,
     release_assets: dict[str, str],
+    runtime: dict[str, str] | None = None,
 ) -> dict[str, str]:
     url, expected_digest = parse_formula(path)
+    if runtime and path.name in {"container.rb", "container-current.rb"}:
+        helper = runpy.run_path(str(Path(__file__).with_name("runtime_reference.py")))
+        version = tag
+        if tag.startswith("current-"):
+            versions = re.findall(r'^  version "([^"]+)"$', (path.parent / "container-compose-current.rb").read_text(), re.MULTILINE)
+            if len(versions) != 1 or not re.fullmatch(r"current\.[1-9][0-9]*\." + tag[8:20], versions[0]):
+                raise ValueError("invalid Current stack version")
+            version = versions[0]
+        helper["validate_host_formula"](path.read_text(), runtime, version)
+        return {"asset": runtime["asset"], "path": str(path), "sha256": expected_digest, "url": url}
     parsed = urlparse(url)
     prefix = f"/{repository}/releases/download/{tag}/"
     asset = Path(parsed.path).name
@@ -141,6 +153,7 @@ def verify_tap(
     repository: str,
     tag: str,
     release_assets: dict[str, str],
+    runtime: dict[str, str] | None = None,
 ) -> dict[str, object]:
     actual_ref = run_command(("git", "rev-parse", "HEAD"), cwd=tap)
     remote_ref = run_command(
@@ -159,7 +172,7 @@ def verify_tap(
         raise ValueError("Homebrew formula output is not committed")
     return {
         "formulae": [
-            verify_formula(path, repository, tag, release_assets)
+            verify_formula(path, repository, tag, release_assets, runtime)
             for path in formulae
         ],
         "ref": actual_ref,
@@ -175,6 +188,7 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
         "--release-prerelease", choices=("true", "false"), required=True
     )
     parser.add_argument("--asset", action="append", default=[])
+    parser.add_argument("--stack-lock", type=Path)
     parser.add_argument("--tap", type=Path)
     parser.add_argument("--tap-ref")
     parser.add_argument("--formula", action="append", type=Path, default=[])
@@ -245,6 +259,17 @@ def authority_digest(options: argparse.Namespace) -> str:
         },
         "schema": 1,
     }
+    runtime = None
+    if "stack-refs.json" in published_assets:
+        if not options.stack_lock or release.get("immutable") is not True:
+            raise ValueError("pinned Container requires an immutable release and its source lock")
+        if len(published_assets) != len(release["assets"]) or (expected_assets and published_assets != expected_assets):
+            raise ValueError("unexpected or duplicate published assets")
+        helper = runpy.run_path(str(Path(__file__).with_name("runtime_reference.py")))
+        runtime = helper["read_runtime"](options.stack_lock.read_bytes(), published_assets["stack-refs.json"])
+        run_command(("bash", str(Path(__file__).with_name("fetch-container-runtime-release.sh")),
+                     str(options.stack_lock), "--check-metadata", str(options.stack_lock.parents[2] / "Package.resolved")))
+        authority["container"] = runtime
     if options.tap is not None:
         authority["tap"] = verify_tap(
             options.tap.resolve(),
@@ -253,6 +278,7 @@ def authority_digest(options: argparse.Namespace) -> str:
             options.repository,
             options.release_tag,
             published_assets,
+            runtime,
         )
     encoded = json.dumps(
         authority, sort_keys=True, separators=(",", ":")

@@ -30,7 +30,7 @@ SCRIPT = Path(__file__).with_name("fetch-container-runtime-release.sh")
 class FetchRuntimeTests(unittest.TestCase):
     def test_only_installs_checksum_and_provenance_matched_bytes(self) -> None:
         for case in (
-            "valid", "metadata", "recovered", "wrong-invocation", "wrong-build", "wrong-runtime-digest", "wrong-repo", "wrong-tag", "draft", "unpublished", "moved-tag",
+            "valid", "metadata", "recovered", "wrong-invocation", "wrong-build", "wrong-runtime-digest", "wrong-repo", "wrong-tag", "mutable", "draft", "unpublished", "moved-tag",
             "changed-bytes", "bad-provenance", "engine-drift", "guest-drift", "apple-pin",
             "duplicate-pin", "missing-pin", "stack-drift", "consumer-drift",
         ):
@@ -116,7 +116,7 @@ fi
                         }}}]),
                         "RELEASE_JSON": json.dumps({
                             "body": f"Commit: {source}\nRecovered from {runs}/11 by workflow commit {controller}.",
-                            "tag_name": tag, "draft": case == "draft", "prerelease": True,
+                            "immutable": case != "mutable", "tag_name": tag, "draft": case == "draft", "prerelease": True,
                             "assets": [{
                                 "name": "container-homebrew-main-release-arm64.tar.gz",
                                 "state": "uploaded",

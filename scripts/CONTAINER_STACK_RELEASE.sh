@@ -6687,6 +6687,17 @@ publish_stable_init_image_asset() {
   return "${status}"
 }
 
+# Resolve only the archive bound to the immutable source and release lock.
+stable_runtime_url() {
+  local directory="$1" version="$2" repo="$3" digest
+  if [[ -f "$directory/stack-refs.json" ]]; then
+    digest="$(shasum -a 256 "$directory/stack-refs.json" | awk '{print $1}')"
+    python3 "$SELF_DIRECTORY/../Tools/release/runtime_reference.py" "$directory/stack-refs.json" "$digest" | jq -er .url
+  else
+    printf 'https://github.com/%s/releases/download/%s/container-release-arm64.tar.gz\n' "$repo" "$version"
+  fi
+}
+
 # Verify the stable release assets and Homebrew formula agree.
 verify_compose_stable_package() {
   local version="$1" promote_default_lane="${2:-true}" stable_formula_identities_before="${3:-}" expected_init_digest="$4"
@@ -6719,13 +6730,11 @@ verify_compose_stable_package() {
   fi
 
   runtime_asset="container-release-arm64.tar.gz"
-  if ! grep -Fxq "${runtime_asset}" <<<"${asset_names}"; then
-    printf 'release %s is missing asset %s\n' "${version}" "${runtime_asset}" >&2
-    exit 1
-  fi
-  if ! grep -Fxq "${runtime_asset}.sha256" <<<"${asset_names}"; then
-    printf 'release %s is missing asset %s.sha256\n' "${version}" "${runtime_asset}" >&2
-    exit 1
+  local runtime_inputs=(--pattern "$runtime_asset" --pattern "$runtime_asset.sha256")
+  local runtime_retained=(--asset "$tmp/$runtime_asset" --asset "$tmp/$runtime_asset.sha256")
+  if grep -Fxq stack-refs.json <<<"$asset_names"; then
+    runtime_inputs=(--pattern stack-refs.json)
+    runtime_retained=(--asset "$tmp/stack-refs.json")
   fi
 
   init_asset="container-vminit-arm64.oci.tar"
@@ -6751,8 +6760,7 @@ verify_compose_stable_package() {
     --repo "${repo}" \
     --pattern "${asset}" \
     --pattern "${asset}.sha256" \
-    --pattern "${runtime_asset}" \
-    --pattern "${runtime_asset}.sha256" \
+    "${runtime_inputs[@]}" \
     --pattern "${init_asset}" \
     --pattern "${init_asset}.sha256" \
     --pattern "${highlights_asset}" \
@@ -6764,6 +6772,9 @@ verify_compose_stable_package() {
     printf 'release %s checksum mismatch: asset %s, checksum file %s\n' \
       "${version}" "${asset_sha}" "${checksum_sha}" >&2
     exit 1
+  fi
+  if [[ -f "$tmp/stack-refs.json" ]]; then
+    bash "$SELF_DIRECTORY/../Tools/release/materialize-linked-runtime.sh" "$(repo_path "$COMPOSE_REPO")" "$version" "$tmp"
   fi
   runtime_asset_sha="$(shasum -a 256 "${tmp}/${runtime_asset}" | awk '{print $1}')"
   runtime_checksum_sha="$(awk '{print $1}' "${tmp}/${runtime_asset}.sha256")"
@@ -6813,7 +6824,7 @@ verify_compose_stable_package() {
   python3 "${RELEASE_ASSET_RETENTION_TOOL}" retain \
     --root "${RELEASE_RETAINED_ROOT}" --version "${version}" \
     --asset "${tmp}/${asset}" --asset "${tmp}/${asset}.sha256" \
-    --asset "${tmp}/${runtime_asset}" --asset "${tmp}/${runtime_asset}.sha256" \
+    "${runtime_retained[@]}" \
     --asset "${tmp}/${init_asset}" --asset "${tmp}/${init_asset}.sha256" \
     --asset "${tmp}/${highlights_asset}" --asset "${tmp}/${quality_asset}"
 
@@ -6848,7 +6859,7 @@ verify_compose_stable_package() {
       -f "ref=${tap_ref}" \
       --jq '.content' | base64 --decode
   )"
-  runtime_url="https://github.com/${repo}/releases/download/${version}/${runtime_asset}"
+  runtime_url="$(stable_runtime_url "$tmp" "$version" "$repo")"
   runtime_formula_text="$(
     github_cli api --method GET \
       repos/stephenlclarke/homebrew-tap/contents/Formula/container.rb \
@@ -6890,11 +6901,13 @@ stable_binary_assets_are_published() {
     github_cli release view "${version}" --repo "${repo}" --json assets \
       --jq '.assets[].name'
   )" || return 2
+  if ! grep -Fxq stack-refs.json <<<"$asset_names"; then
+    grep -Fxq container-release-arm64.tar.gz <<<"$asset_names" || return 1
+    grep -Fxq container-release-arm64.tar.gz.sha256 <<<"$asset_names" || return 1
+  fi
   for required_asset in \
     container-compose-plugin-release-arm64.tar.gz \
     container-compose-plugin-release-arm64.tar.gz.sha256 \
-    container-release-arm64.tar.gz \
-    container-release-arm64.tar.gz.sha256 \
     release-highlights.json \
     quality-snapshot.svg; do
     grep -Fxq "${required_asset}" <<<"${asset_names}" || return 1
@@ -6907,7 +6920,6 @@ recover_published_stable_binary_assets() {
   local version="$1" repo asset_names asset asset_path tmp digest status cleanup_status
   local required_assets=(
     container-compose-plugin-release-arm64.tar.gz
-    container-release-arm64.tar.gz
   )
   repo="$(github_repo "${COMPOSE_REPO}")"
   if ! asset_names="$(
@@ -6917,6 +6929,9 @@ recover_published_stable_binary_assets() {
     printf 'could not inspect immutable stable release assets for %s\n' \
       "${version}" >&2
     return 2
+  fi
+  if ! grep -Fxq stack-refs.json <<<"$asset_names"; then
+    required_assets+=(container-release-arm64.tar.gz)
   fi
   for asset in "${required_assets[@]}"; do
     if grep -Fxq "${asset}" <<<"${asset_names}" && \
@@ -7044,11 +7059,14 @@ stable_formula_pair_matches_release() {
   tmp="$(release_transient_directory stable-formula-probe)"
   if ! github_cli release download "${version}" --repo "${repo}" \
     --pattern "${compose_asset}.sha256" \
-    --pattern "${runtime_asset}.sha256" --dir "${tmp}"; then
+    --pattern stack-refs.json --pattern "${runtime_asset}.sha256" --dir "${tmp}"; then
     find "${tmp}" -depth -delete >/dev/null 2>&1 || true
     return 2
   fi
   compose_sha="$(awk '{print $1}' "${tmp}/${compose_asset}.sha256")"
+  if [[ -f "$tmp/stack-refs.json" ]]; then
+    bash "$SELF_DIRECTORY/../Tools/release/materialize-linked-runtime.sh" "$(repo_path "$COMPOSE_REPO")" "$version" "$tmp" metadata || return 2
+  fi
   runtime_sha="$(awk '{print $1}' "${tmp}/${runtime_asset}.sha256")"
   if [[ ! "${compose_sha}" =~ ^[0-9a-f]{64}$ || \
     ! "${runtime_sha}" =~ ^[0-9a-f]{64}$ ]]; then
@@ -7080,7 +7098,7 @@ stable_formula_pair_matches_release() {
   printf '%s\n' "${compose_formula}" >"${tmp}/container-compose.rb"
   printf '%s\n' "${runtime_formula}" >"${tmp}/container.rb"
   compose_url="https://github.com/${repo}/releases/download/${version}/${compose_asset}"
-  runtime_url="https://github.com/${repo}/releases/download/${version}/${runtime_asset}"
+  runtime_url="$(stable_runtime_url "$tmp" "$version" "$repo")"
   if python3 "${FORMULA_PAIR_VALIDATOR}" \
     --compose-formula "${tmp}/container-compose.rb" \
     --runtime-formula "${tmp}/container.rb" \

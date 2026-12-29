@@ -96,6 +96,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--compose-version", required=True)
     parser.add_argument("--asset", required=True)
     parser.add_argument("--asset-sha", required=True)
+    parser.add_argument("--runtime-tag")
     parser.add_argument("--runtime-asset")
     parser.add_argument("--runtime-asset-sha")
     parser.add_argument(
@@ -796,6 +797,7 @@ def render_release_notes(
     asset: str,
     asset_sha: str,
     head_ref: str,
+    runtime_tag: str | None = None,
     runtime_asset: str | None = None,
     runtime_asset_sha: str | None = None,
     quality_snapshot: str | None = None,
@@ -974,6 +976,10 @@ def render_release_notes(
             f"  `{asset_sha}`.",
         ]
     )
+    if runtime_tag:
+        if not re.fullmatch(r"homebrew-main-[0-9]+-[0-9a-f]{12}", runtime_tag) or runtime_asset != "container-homebrew-main-release-arm64.tar.gz":
+            raise ValueError("invalid Container release link")
+        lines.append(f"- [Download the matched Container runtime](https://github.com/stephenlclarke/container/releases/download/{runtime_tag}/{runtime_asset})")
     if runtime_asset is not None and runtime_asset_sha is not None:
         lines.extend(
             [
@@ -995,6 +1001,7 @@ def main() -> None:
                 compose_version=args.compose_version,
                 asset=args.asset,
                 asset_sha=args.asset_sha,
+                runtime_tag=args.runtime_tag,
                 runtime_asset=args.runtime_asset,
                 runtime_asset_sha=args.runtime_asset_sha,
                 quality_snapshot=(

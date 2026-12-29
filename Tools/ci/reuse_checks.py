@@ -260,6 +260,28 @@ def changed_paths(base, sha):
     ).split(b"\0")) - {b""}
 
 
+# These exact paths distribute or inspect finished archives. Neither Swift
+# profile executes them. Changes still require source and tooling checks.
+DISTRIBUTION_ONLY = {
+    b".github/workflows/current-demo.yml",
+    b".github/workflows/historical-benchmark.yml",
+    b".github/workflows/published-benchmark.yml",
+    b"Tools/parity/published_release_benchmark.py",
+    b"Tools/parity/test_published_release_benchmark.py",
+    b"Tools/release/fetch-container-runtime-release.sh",
+    b"Tools/release/homebrew-preflight.py",
+    b"Tools/release/materialize-linked-runtime.sh",
+    b"Tools/release/package-publication-authority.py",
+    b"Tools/release/release-notes.py",
+    b"Tools/release/release-state.py",
+    b"Tools/release/retain-release-assets.py",
+    b"Tools/release/runtime_reference.py",
+    b"Tools/release/verify-homebrew-formula-pair.py",
+    b"Tools/release/verify-published-stack.sh",
+    b"scripts/CONTAINER_STACK_RELEASE.sh",
+}
+
+
 def controller_checks(paths):
     """Keep main results only for profiles independent of every changed file."""
     # The stock job replaces Package.resolved with Package.stock.resolved
@@ -269,7 +291,7 @@ def controller_checks(paths):
     if paths & enhanced_locks and paths <= enhanced_locks | policy:
         return {"stock"}
     other = paths - CONTROLLERS
-    allowed = {b"Tools/release/stable-release-preflight.py",
+    allowed = DISTRIBUTION_ONLY | {b"Tools/release/stable-release-preflight.py",
                b"Tools/release/container-compose.rb.in",
                b"Tools/release/update-homebrew-formula.py",
                b"Tools/release/update-homebrew-container-formula.py",
@@ -350,6 +372,8 @@ def correction_inputs(paths, kind, old, head):
               b"Tools/release/container-compose.rb.in", b"Tools/release/test_container_stack_release.py"}
     if paths and paths <= recipe:
         return {"ci", "stock", "enhanced", "link"}
+    if paths & DISTRIBUTION_ONLY:
+        return {"stock", "enhanced", "link"} if FILES.keys() <= controller_checks(paths) else set()
     # Only the CI suite reads the verifier and its tests. Source checks
     # always validate licence headers.
     verifier = CONTROLLERS - {b".github/actions/verified-checks/action.yml"}

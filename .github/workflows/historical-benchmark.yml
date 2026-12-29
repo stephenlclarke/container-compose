@@ -413,6 +413,13 @@ jobs:
               --runs "${BENCHMARK_ROOT}/downloads/package-runs.json" \
               --version "${version}" \
               > "${version_root}/package-run-candidates.json"
+            runtime_args=()
+            linked="$(gh release view "$version" -R "$GITHUB_REPOSITORY" --json assets \
+              --jq 'any(.assets[]; .name == "stack-refs.json")')"
+            if [[ "$linked" == true ]]; then
+              gh release download "$version" -R "$GITHUB_REPOSITORY" -p stack-refs.json -D "$distribution"
+              runtime_args=(--linked-runtime)
+            fi
             package_run_id=
             package_run_url=
             while IFS=$'\t' read -r candidate_id candidate_url; do
@@ -423,7 +430,7 @@ jobs:
                 > "${candidate_artifacts}"
               if /usr/bin/python3 \
                 Tools/parity/published_release_benchmark.py \
-                validate-package-artifacts \
+                validate-package-artifacts "${runtime_args[@]}" \
                 --artifacts "${candidate_artifacts}" \
                 > "${candidate_validation}" 2> \
                 "${version_root}/package-artifacts-${candidate_id}.error.log"; then
@@ -438,9 +445,13 @@ jobs:
                 "${version}" >&2
               exit 1
             fi
-            download_run_artifact "${package_run_id}" \
-              "${GITHUB_REPOSITORY}" 'container-release-arm64.tar.gz' \
-              "${distribution}"
+            if [[ "$linked" == true ]]; then
+              bash Tools/release/materialize-linked-runtime.sh . "$version" "$distribution"
+            else
+              download_run_artifact "${package_run_id}" \
+                "${GITHUB_REPOSITORY}" 'container-release-arm64.tar.gz' \
+                "${distribution}"
+            fi
             download_run_artifact "${package_run_id}" \
               "${GITHUB_REPOSITORY}" \
               'container-compose-plugin-release-arm64.tar.gz' \

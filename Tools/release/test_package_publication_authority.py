@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -107,6 +109,33 @@ class PackagePublicationAuthorityTests(unittest.TestCase):
 
         self.assertRegex(first, r"^[0-9a-f]{64}$")
         self.assertEqual(first, second)
+
+    def test_direct_runtime_requires_immutable_exact_source_lock(self) -> None:
+        lock = MODULE_PATH.with_name("stack-refs.json")
+        digest = hashlib.sha256(lock.read_bytes()).hexdigest()
+        options = self.options("--stack-lock", str(lock), "--asset", f"stack-refs.json={digest}")
+        release = json.loads(self.command_result(("releases/tags/1.2.3",)))
+        release["immutable"] = True
+        release["assets"].append({"name": "stack-refs.json", "digest": "sha256:" + digest})
+
+        def command(arguments: Sequence[str]) -> str:
+            if "releases/tags/1.2.3" in " ".join(arguments):
+                return json.dumps(release)
+            if arguments[0] == "bash":
+                self.assertIn("--check-metadata", arguments)
+                self.assertEqual(arguments[2], str(lock))
+                return ""
+            return self.command_result(arguments)
+
+        with mock.patch.object(AUTHORITY, "run_command", side_effect=command):
+            self.assertRegex(AUTHORITY.authority_digest(options), r"^[0-9a-f]{64}$")
+            release["immutable"] = False
+            with self.assertRaisesRegex(ValueError, "immutable"):
+                AUTHORITY.authority_digest(options)
+            release["immutable"] = True
+            release["assets"].append(release["assets"][0])
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                AUTHORITY.authority_digest(options)
 
     def test_changed_published_asset_is_rejected(self) -> None:
         def changed(arguments: Sequence[str]) -> str:

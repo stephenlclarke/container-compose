@@ -87,6 +87,9 @@ def verify_texts(
         raise FormulaError("compose formula digest does not match the stable asset")
     if one_field(runtime, "sha256", "runtime formula") != runtime_sha:
         raise FormulaError("runtime formula digest does not match the stable asset")
+    if runtime_url.startswith("https://github.com/stephenlclarke/container/releases/download/"):
+        if one_field(runtime, "version", "runtime formula") != compose_url.split("/")[-2]:
+            raise FormulaError("runtime formula version does not match stable Compose")
     if FIELD["version"].findall(compose):
         raise FormulaError("stable compose formula must derive its version from its URL")
     if 'depends_on "stephenlclarke/tap/container"' not in compose:

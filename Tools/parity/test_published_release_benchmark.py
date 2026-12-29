@@ -226,6 +226,15 @@ class ResolvePublishedArtifactsTests(unittest.TestCase):
             },
         )
 
+    def test_linked_runtime_skips_only_the_duplicate_artifact(self) -> None:
+        name = "container-compose-plugin-release-arm64.tar.gz"
+        payload = {"artifacts": [{"id": 2, "name": name, "expired": False}]}
+        self.assertEqual(MODULE.validate_packaging_artifacts(payload, linked_runtime=True), {name: 2})
+        with self.assertRaises(MODULE.BenchmarkInputError):
+            MODULE.validate_packaging_artifacts(payload)
+        with self.assertRaises(MODULE.BenchmarkInputError):
+            MODULE.validate_packaging_artifacts({"artifacts": []}, linked_runtime=True)
+
     def test_expired_or_duplicate_package_artifact_is_rejected(self) -> None:
         payload = {
             "artifacts": [

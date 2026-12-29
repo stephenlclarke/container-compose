@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import runpy
 import base64
 import importlib.util
 import json
@@ -114,6 +115,12 @@ def dispatch_records(root: Path, version: str) -> list[dict[str, Any]]:
     return records
 
 
+def expected_inventory(names, expected):
+    if "stack-refs.json" in names:
+        return tuple(n for n in expected if not n.startswith("container-release-arm64.")) + ("stack-refs.json",)
+    return expected
+
+
 def retained_assets(
     root: Path,
     version: str,
@@ -126,7 +133,7 @@ def retained_assets(
         manifest = load_retained_manifest(root, version)
     if not isinstance(manifest, dict):
         return present, list(EXPECTED_RETAINED_ASSETS)
-    for name in EXPECTED_RETAINED_ASSETS:
+    for name in expected_inventory(manifest["assets"], EXPECTED_RETAINED_ASSETS):
         try:
             record = manifest["assets"].get(name)
             if not isinstance(record, dict) or not isinstance(record.get("path"), str):
@@ -168,6 +175,15 @@ def formula_expectations(
         "runtime": "container-release-arm64.tar.gz",
     }
     values: dict[str, str] = {}
+    if "stack-refs.json" in manifest["assets"]:
+        record = manifest["assets"]["stack-refs.json"]
+        try:
+            helper = runpy.run_path(str(Path(__file__).with_name("runtime_reference.py")))
+            host = helper["read_runtime"](Path(record["path"]).read_bytes(), record["sha256"])
+        except (ValueError, KeyError, TypeError, OSError):
+            return None
+        values.update(runtime_url=host["url"], runtime_sha256=host["digest"])
+        del names["runtime"]
     for label, name in names.items():
         record = manifest["assets"].get(name)
         if (
@@ -249,7 +265,7 @@ def remote_release(repo: str, version: str, offline: bool) -> dict[str, Any]:
     expected = (
         EXPECTED_DRAFT_ASSETS if release_state == "draft" else EXPECTED_RELEASE_ASSETS
     )
-    result["missing_assets"] = sorted(set(expected) - set(names))
+    result["missing_assets"] = sorted(set(expected_inventory(names, expected)) - set(names))
     return result
 
 
@@ -275,7 +291,7 @@ def reconcile_remote_digests(
         if remote.get("state") == "draft"
         else EXPECTED_RELEASE_ASSETS
     )
-    unexpected = sorted(set(names) - set(expected))
+    unexpected = sorted(set(names) - set(expected_inventory(manifest["assets"], expected)))
     result["duplicate_assets"] = duplicates
     result["unexpected_assets"] = unexpected
     if duplicates or unexpected:
@@ -708,7 +724,7 @@ def plan_recovery(
         if remote.get("state") == "draft"
         else EXPECTED_RELEASE_ASSETS
     )
-    missing_release_assets = sorted(set(missing) & set(expected_release_assets))
+    missing_release_assets = sorted(set(missing) & (set(expected_release_assets) | {"stack-refs.json"}))
     missing_documentation = sorted(
         set(missing) & set(EXPECTED_DOCUMENTATION_ASSETS)
     )
@@ -917,7 +933,7 @@ def inspect(
     )
     remote["evidence_source"] = "none" if offline else "github-api"
     remote["observed_at"] = observed_at
-    missing_release_assets = sorted(set(missing) & set(EXPECTED_RELEASE_ASSETS))
+    missing_release_assets = sorted(set(missing) & (set(EXPECTED_RELEASE_ASSETS) | {"stack-refs.json"}))
     if remote.get("state") == "published" and not missing_release_assets:
         postconditions = remote_postconditions(
             repo, version, offline, formula_expectations(manifest, version, repo)
@@ -975,7 +991,7 @@ def render_text(state: dict[str, Any], planning: bool) -> str:
     lines.append(f"Remote release: {remote['state']}")
     lines.append(
         "Retained artifacts: "
-        f"{len(retained['verified'])}/{len(EXPECTED_RETAINED_ASSETS)} verified"
+        f"{len(retained['verified'])}/{len(retained['verified']) + len(retained['missing'])} verified"
     )
     if retained["missing"]:
         lines.append("Missing locally: " + ", ".join(retained["missing"]))

@@ -20,6 +20,8 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
+import runpy
 from datetime import datetime
 import json
 import re
@@ -124,6 +126,9 @@ def verify(payload: dict[str, Any], *, repository: str, tag: str, sha: str) -> s
             raise ReadinessError("Current release has an invalid or duplicate asset")
         assets[name] = asset
     expected = expected_assets(sha)
+    direct = "stack-refs.json" in assets
+    if direct:
+        expected = tuple(sorted([name for name in expected if not name.startswith("container-current-")] + ["stack-refs.json"]))
     if tuple(sorted(assets)) != expected:
         raise ReadinessError("Current release does not have the exact asset closure")
     digests: dict[str, str] = {}
@@ -145,13 +150,18 @@ def verify(payload: dict[str, Any], *, repository: str, tag: str, sha: str) -> s
         asset=compose_asset,
         digest=digests[compose_asset],
     )
-    verify_formula(
-        container_formula,
-        repository=repository,
-        tag=tag,
-        asset=runtime_asset,
-        digest=digests[runtime_asset],
-    )
+    if direct:
+        raw = github(f"repos/{repository}/contents/Tools/release/stack-refs.json?ref={sha}", raw=True)
+        try:
+            helper = runpy.run_path(str(Path(__file__).with_name("runtime_reference.py")))
+            runtime = helper["read_runtime"](raw.encode(), digests["stack-refs.json"])
+        except ValueError as error:
+            raise ReadinessError(str(error)) from error
+        verify_formula(container_formula, repository=runtime["repository"], tag=runtime["tag"],
+                       asset=runtime["asset"], digest=runtime["digest"])
+    else:
+        verify_formula(container_formula, repository=repository, tag=tag, asset=runtime_asset,
+                       digest=digests[runtime_asset])
     compose_run_number = formula_run_number(
         compose_formula, sha=sha, label="container-compose-current"
     )

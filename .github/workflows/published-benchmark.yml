@@ -284,14 +284,24 @@ jobs:
             distribution="${release_dir}"
             artifact_source="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${version}"
             backfill_arguments=()
-            if ! gh release download "${version}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --dir "${release_dir}" \
-              --pattern 'container-vminit-arm64.oci.tar' \
-              --pattern 'container-vminit-arm64.oci.tar.sha256'; then
-              printf 'published release %s has no exact guest init-image closure; refusing to rebuild or inherit one\n' \
-                "${version}" >&2
-              exit 1
+            linked="$(gh release view "$version" -R "$GITHUB_REPOSITORY" --json assets \
+              --jq 'any(.assets[]; .name == "stack-refs.json")')"
+            if [[ "$linked" == true ]]; then
+              gh release download "$version" -R "$GITHUB_REPOSITORY" -p stack-refs.json -D "$release_dir"
+              bash Tools/release/materialize-linked-runtime.sh . "$version" "$release_dir"
+              # Stable carries the guest digest in the lock. Retrieve the original OCI bytes.
+              guest_ref="$(jq -er '.components.containerization.ref' "$release_dir/stack-refs.json")"
+              [[ "$guest_ref" =~ ^[0-9a-f]{40}$ ]]
+              gh release download "guest-runtime-$guest_ref" -R stephenlclarke/containerization \
+                -p guest-runtime.json -p vminit.oci.tar -D "$release_dir"
+              python3 Tools/release/verify_guest_release.py "$release_dir/stack-refs.json" "$guest_ref" "$release_dir"
+              guest_asset=container-vminit-arm64.oci.tar
+              mv "$release_dir/vminit.oci.tar" "$release_dir/$guest_asset"
+              jq -er '.components.containerization.guestRuntime.archiveSHA256 + "  container-vminit-arm64.oci.tar"' \
+                "$release_dir/stack-refs.json" > "$release_dir/$guest_asset.sha256"
+            else
+              gh release download "$version" -R "$GITHUB_REPOSITORY" -D "$release_dir" \
+                -p container-vminit-arm64.oci.tar -p container-vminit-arm64.oci.tar.sha256
             fi
             for guest_asset in \
               container-vminit-arm64.oci.tar \
@@ -322,6 +332,10 @@ jobs:
               fi
             done
             if [[ "${release_complete}" != true ]]; then
+              if [[ -f "${release_dir}/stack-refs.json" ]]; then
+                echo "incomplete linked release $version" >&2
+                exit 1
+              fi
               runs="${BENCHMARK_ROOT}/downloads/${version}/package-runs.json"
               resolved="${BENCHMARK_ROOT}/downloads/${version}/package-run.json"
               artifacts="${BENCHMARK_ROOT}/downloads/${version}/package-artifacts.json"

@@ -35,7 +35,7 @@ gh api "repos/$producer/contents/Package.resolved?ref=$source_sha" -H 'Accept: a
 asset=container-homebrew-main-release-arm64.tar.gz
 release="$(gh api "repos/$producer/releases/tags/$tag")"
 jq -e --arg tag "$tag" --arg asset "$asset" --arg digest "sha256:$pinned_sha" '
-    .tag_name == $tag and .draft == false and .prerelease == true and .published_at != null and
+    .immutable == true and .tag_name == $tag and .draft == false and .prerelease == true and .published_at != null and
     ([.assets[] | select(.name == $asset)] |
         length == 1 and .[0].state == "uploaded" and .[0].size > 0 and .[0].digest == $digest)
 ' <<< "$release" >/dev/null || {

@@ -28,6 +28,7 @@ import math
 import os
 import posixpath
 import re
+import runpy
 import shutil
 import statistics
 import subprocess
@@ -190,11 +191,13 @@ def resolve_packaging_run(
     return packaging_run_candidates(runs, version)[0]
 
 
-def validate_packaging_artifacts(payload: dict[str, object]) -> dict[str, int]:
+def validate_packaging_artifacts(payload: dict[str, object], *, linked_runtime: bool = False) -> dict[str, int]:
     artifacts = payload.get("artifacts")
     if not isinstance(artifacts, list):
         raise BenchmarkInputError("package run artifact metadata is not an array")
     required = {asset_name for asset_name, _ in ASSETS.values()}
+    if linked_runtime:
+        required.remove(ASSETS["runtime"][0])
     matches: dict[str, list[dict[str, object]]] = {
         name: [] for name in required
     }
@@ -258,8 +261,9 @@ def formula_authority(
     asset_name: str,
     digest: str,
     allow_package_run_backfill: bool = False,
+    runtime_url: str | None = None,
 ) -> str | None:
-    expected_url = (
+    expected_url = runtime_url or (
         f"https://github.com/{REPOSITORY}/releases/download/"
         f"{version}/{asset_name}"
     )
@@ -299,6 +303,8 @@ def formula_authority(
             text=True,
         )
         if show.returncode != 0:
+            continue
+        if runtime_url and f'version "{version}"' not in show.stdout:
             continue
         if f'url "{expected_url}"' in show.stdout and f'sha256 "{digest}"' in show.stdout:
             return commit
@@ -444,6 +450,17 @@ def prepare_distribution(
     ]
     output.mkdir(parents=True, exist_ok=False)
     output.chmod(0o700)
+    lock = distribution / "stack-refs.json"
+    runtime = None
+    if lock.is_file():
+        source = subprocess.check_output([
+            "git", "-C", str(source_repository), "show", f"{source_commit}:Tools/release/stack-refs.json"
+        ])
+        helper = runpy.run_path(str(Path(__file__).resolve().parents[1] / "release/runtime_reference.py"))
+        try:
+            runtime = helper["read_runtime"](lock.read_bytes(), hashlib.sha256(source).hexdigest())
+        except ValueError as error:
+            raise BenchmarkInputError(str(error)) from error
     asset_manifest: dict[str, object] = {}
     homebrew_commits: list[str | None] = []
     for component, (asset_name, formula_path) in ASSETS.items():
@@ -459,6 +476,9 @@ def prepare_distribution(
             raise BenchmarkInputError(
                 f"published release checksum mismatch for {asset_name}"
             )
+        linked = runtime if component == "runtime" else None
+        if linked and actual_digest != linked["digest"]:
+            raise BenchmarkInputError("Container archive differs from the tagged source lock")
         tap_commit = formula_authority(
             tap_repository,
             formula_path,
@@ -466,6 +486,7 @@ def prepare_distribution(
             asset_name,
             actual_digest,
             allow_package_run_backfill,
+            runtime_url=linked["url"] if linked else None,
         )
         homebrew_commits.append(tap_commit)
         component_output = output / component
@@ -481,6 +502,8 @@ def prepare_distribution(
             "sha256": actual_digest,
             "homebrewFormula": formula_path,
         }
+        if linked:
+            component_manifest["url"] = linked["url"]
         if tap_commit is not None:
             component_manifest["homebrewCommit"] = tap_commit
         else:
@@ -1079,6 +1102,7 @@ def main() -> None:
     package_candidates.add_argument("--version", required=True)
 
     package_artifacts = subparsers.add_parser("validate-package-artifacts")
+    package_artifacts.add_argument("--linked-runtime", action="store_true")
     package_artifacts.add_argument("--artifacts", type=Path, required=True)
 
     prepare = subparsers.add_parser("prepare")
@@ -1126,7 +1150,7 @@ def main() -> None:
                 raise BenchmarkInputError(
                     "package run artifact metadata must be a JSON object"
                 )
-            result = validate_packaging_artifacts(artifacts)
+            result = validate_packaging_artifacts(artifacts, linked_runtime=arguments.linked_runtime)
             print(json.dumps(result, sort_keys=True))
         elif arguments.command == "prepare":
             result = prepare_distribution(

@@ -233,6 +233,19 @@ class ReuseTests(unittest.TestCase):
                                  base=BASE, is_pr=True)
         self.assertEqual(set(selected), {"stock", "release"})
 
+    def test_archive_distribution_changes_keep_only_verified_runtime_profiles(self):
+        paths = rc.DISTRIBUTION_ONLY | {
+            b".github/workflows/prebuilt-binaries.yml", b"Tools/release/test_container_stack_release.py",
+            b"Tools/ci/reuse_checks.py", b"Tools/ci/test_reuse_checks.py", b"docs/guides/BUILD.md",
+        }
+        self.assertEqual(rc.controller_checks(paths), {"stock", "enhanced"})
+        self.assertEqual(rc.correction_inputs(paths, "ci", HEAD, MERGED), {"stock", "enhanced", "link"})
+        for changed in (b"Tools/release/stack-refs.json", b"Sources/main.swift",
+                        b"Tools/release/new-driver.sh", b".github/workflows/ci.yml", b"Package.swift"):
+            with self.subTest(changed=changed):
+                self.assertFalse(rc.controller_checks(paths | {changed}))
+                self.assertFalse(rc.correction_inputs(paths | {changed}, "ci", HEAD, MERGED))
+
     def test_enhanced_lock_updates_only_retain_stock(self):
         locks = {b"Package.resolved", b"Tools/static-sdk/sdk.lock.json"}
         for lock in locks:
