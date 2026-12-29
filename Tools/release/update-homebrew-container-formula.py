@@ -62,6 +62,9 @@ def main() -> None:
         )
 
     text = args.template.read_text(encoding="utf-8")
+    # Older signed host tags retain the Swift deployment target in their
+    # template. The matched stack requires the macOS 26 runtime and APIs.
+    text = text.replace("  depends_on macos: :sequoia\n", "  depends_on macos: :tahoe\n")
     text = replace_once(r"^class \w+ < Formula$", f"class {args.formula_class} < Formula", text)
     text = replace_once(r'^  url ".+"$', f'  url "{args.url}"', text)
     text = replace_once(r"^  sha256 .+$", f'  sha256 "{args.sha256}"', text)

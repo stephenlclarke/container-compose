@@ -473,6 +473,33 @@ The dry run validates retained evidence but deliberately reads no token and perf
 
 Run `make upstream-divergence-report` before upstream handoff, runtime-stack promotion, or release review work. The report compares `container`, `containerization`, and `container-builder-shim` against their Apple upstream `main` refs, lists fork-only and upstream-only commit subjects, and checks whether Apple upstream can merge cleanly into the local checkout. Use `make upstream-divergence-check` when the review needs a hard failure, and `make upstream-divergence-release-check` before a stable release so an upstream-behind fork cannot be promoted.
 
+### Local Mac checks
+
+Stock, enhanced, Swift style and guest checks use the dedicated
+`compose-mbp` runner. Keep it online with Xcode 27.3 (27C47). The jobs
+queue locally if it is busy. Linux jobs handle classification, report
+validation and publication. No PR job falls back to a hosted Mac.
+
+Only the owner can start Mac checks on same-repository PRs to main.
+For a Dependabot PR, review the full diff against current main, verify
+the pinned dependencies and check out the exact bot tip. Push a signed
+owner commit to the same branch. If no edit is needed, use
+`git commit -S --allow-empty -m 'ci: validate reviewed dependency update'`
+and push without force. Only the owner push admits that revision. A bot
+update or a rerun of the original blocked run cannot use this admission.
+Keep external contributions on the existing owner-branch review path.
+Keep GitHub approval enabled for all external contributors. Never run
+unreviewed code on the signing Mac. The Keychain check uses a disposable
+fixture only.
+
+An unchanged review commit can reuse successful Linux source and tool
+checks from the same Dependabot PR. CI verifies the bot identity, the
+branch, the previous tip, the base and the tested tree. Missing or invalid
+evidence runs the affected checks again. Mac evidence still requires the
+dedicated runner and an owner run.
+If the runner is re-registered, update the verified runner ID in
+`Tools/ci/reuse_checks.py` and its tests before relying on new receipts.
+
 ### Reuse successful checks
 
 The PR runs both runtime profiles with coverage when runtime validation is
@@ -489,7 +516,37 @@ checkout receipt. Edits confined to the family action, this guide or the
 verifier can keep completed runtime and release-tool checks, even when
 GitHub cancelled other jobs. Verifier changes rerun the CI-tool suite.
 The classifier records each retained suite for the merge. Source checks
-still run on the correction.
+still run on the correction. SwiftLint and SwiftFormat also accept a
+verified pass from the preceding PR commit when only independent CI,
+release tooling or documentation changed. The merge checks that the PR
+recorded this pass before skipping the Mac job. Formatter settings or
+driver changes require a full style check. For listed verifier-only changes,
+CI can use the direct main base's release suite. If a permitted correction
+touches the build guide or CI workflow, it runs the affected release
+assertions before accepting that suite.
+
+Reopening the same PR can reuse completed jobs when both merge parents and
+the tested tree still match. A guest PR can reuse successful Linux outputs
+with matching Linux steps, pinned source and available coverage and root
+filesystem archives. Guest publication uses its own Linux run.
+
+The MBP keeps separate stock and enhanced SwiftPM build directories under
+`~/Library/Caches/container-compose/ci`. The toolchain and dependency
+inputs determine the directory. SwiftPM checks incremental inputs. The verifier checks XML paths and line numbers against the checkout.
+A stale report invalidates its own profile. The Linux scanner consumes
+the verified reports from the Mac jobs.
+
+The Container download check verifies the archive and attestation on the PR.
+For that same tested tree, main checks the live release, digest, tag and
+dependency locks. Without a valid PR receipt it downloads and verifies the
+archive itself. Publication fetches the actual bytes for the distribution.
+
+After changes confined to the listed CI controls, automatic publication
+keeps the existing Current tag if the immutable downloads, successful
+package run and both tap formulae agree. Changes to the publication
+workflow must also leave preflight and all subsequent jobs unchanged.
+An explicit package dispatch still targets the exact requested commit.
+Stable promotion always requires Current for that exact commit.
 
 A change to the workflow, source, lock files or pinned toolchain changes
 the tree. For edits limited to listed controller tests, release automation
@@ -521,7 +578,7 @@ formula syntax, the isolated Swift runtime suite, and the pinned Compose compari
 suite, including live `build --check` against the matched container backend.
 The Container integration segment uses a per-candidate ignored test app/log root,
 so it cannot inherit or leave persistent macOS runtime state between release-gate
-runs. The post-tag Stable Release Gate runs on a GitHub-hosted Mac.
+runs. The post-tag Stable Release Gate runs on the same dedicated MBP.
 It checks the published stack against the signed tag and the immutable source
 and tap checkouts. It reuses successful main CI and the published binaries.
 The local full gate covers runtime integration and Docker Compose parity.
@@ -1029,6 +1086,16 @@ If a push fails, retry with the same set ID. The command reads the remote
 refs again. It skips confirmed commits and refuses divergent history. Each
 attempt is recorded under
 `~/Library/Caches/container-compose/stack/sets/<id>/<branch>/`.
+
+Coverage uses SwiftPM's active debug profile and five enhanced test bundles.
+One LLVM export feeds the four module reports and the aggregate report.
+A missing bundle fails the check. The exporter ignores other builds on disk.
+
+An update to the same PR can keep the verified Container download when
+the checked release pin, lock, workflow and verification tools still match.
+Each use checks the live tag and release digest. A stable tag at the exact
+main commit can use the successful main Sonar scan and both coverage reports.
+Maintenance candidates still require their own scan and restoration.
 
 ### Other Container repositories
 

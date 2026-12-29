@@ -48,20 +48,55 @@ gh api "repos/$producer/git/ref/tags/$tag" |
     printf 'Container release tag %s does not point to %s.\n' "$tag" "$source_sha" >&2
     exit 1
 }
+# A recovery signs an earlier tested commit from a separately pinned workflow.
+# Require both identities and the exact invocation. Never infer either from main.
+controller="$source_sha"
+recovery="$(jq -c '.components.container.runtimeRelease.recovery // empty' "$refs")"
+if [[ -n "$recovery" ]]; then
+    controller="$(jq -er '.workflowCommit | select(test("^[0-9a-f]{40}$"))' <<< "$recovery")"
+    for key in run attempt build; do
+        jq -e --arg key "$key" '.[$key] | type == "number" and . > 0 and . == floor' <<< "$recovery" >/dev/null
+    done
+    build="$(jq -r .build <<< "$recovery")"
+    runs="https://github.com/$producer/actions/runs"
+    invocation="$runs/$(jq -r .run <<< "$recovery")/attempts/$(jq -r .attempt <<< "$recovery")"
+    jq -e --arg note "Recovered from $runs/$build by workflow commit $controller." \
+        --arg source "Commit: $source_sha" \
+        '.body | split("\n") | index($note) != null and index($source) != null' <<< "$release" >/dev/null
+fi
 if [[ "$output" == --check-metadata ]]; then
     printf 'Container release %s advertises pinned SHA-256 %s.\n' "$tag" "$pinned_sha"
     exit 0
 fi
 scratch="$(mktemp -d "$(dirname "$output")/.runtime-release.XXXXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
-gh release download "$tag" --repo "$producer" --pattern "$asset" --dir "$scratch"
 archive="$scratch/$asset"
+if [[ -n "${CONTAINER_ARCHIVE_CACHE:-}" && -f "$CONTAINER_ARCHIVE_CACHE/$pinned_sha" ]]; then
+    cp "$CONTAINER_ARCHIVE_CACHE/$pinned_sha" "$archive"
+else
+    gh release download "$tag" --repo "$producer" --pattern "$asset" --dir "$scratch"
+fi
 actual_sha="$(shasum -a 256 "$archive" | awk '{print $1}')"
 if [[ "$actual_sha" != "$pinned_sha" ]]; then
     printf 'Container archive does not match its reviewed SHA-256.\n' >&2
     exit 1
 fi
+set --
+if [[ -n "$recovery" ]]; then set -- --format json; fi
 gh attestation verify "$archive" --repo "$producer" \
     --signer-workflow "$producer/.github/workflows/prebuilt-binaries.yml" \
-    --source-ref refs/heads/main --source-digest "$source_sha" --deny-self-hosted-runners
+    --source-ref refs/heads/main --source-digest "$controller" --deny-self-hosted-runners "$@" > "$scratch/verified"
+if [[ -n "$recovery" ]]; then
+    jq -e --arg url "$invocation" --arg digest "$pinned_sha" '
+      any(.[].verificationResult.statement;
+          .predicate.runDetails.metadata.invocationId == $url and
+          any(.subject[]; .digest.sha256 == $digest))
+    ' "$scratch/verified" >/dev/null
+fi
+if [[ -n "${CONTAINER_ARCHIVE_CACHE:-}" && ! -e "$CONTAINER_ARCHIVE_CACHE/$pinned_sha" ]]; then
+    mkdir -p "$CONTAINER_ARCHIVE_CACHE"
+    temp="$(mktemp "$CONTAINER_ARCHIVE_CACHE/.partial.XXXXXXXX")"
+    cp "$archive" "$temp"
+    mv "$temp" "$CONTAINER_ARCHIVE_CACHE/$pinned_sha"
+fi
 mv "$archive" "$output"

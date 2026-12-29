@@ -75,22 +75,28 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.script = SCRIPT.read_text(encoding="utf-8")
 
-    def test_package_refuses_non_hosted_or_non_arm64_runners_before_checkout(self) -> None:
+    def test_package_requires_protected_main_on_the_dedicated_mbp_before_checkout(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
         setup = workflow.split("\n  package:\n", 1)[1].split("- name: Verify the release compiler", 1)[0]
-        self.assertIn("runs-on: xcode-27\n", setup)
+        self.assertIn("runs-on: [self-hosted, macOS, ARM64, compose-mbp]", setup)
+        self.assertIn("contents: read", setup)
+        self.assertNotIn("contents: write", setup)
+        self.assertIn("github.ref == 'refs/heads/main' && github.ref_protected", setup)
         self.assertIn("PACKAGING_ENVIRONMENT: ${{ runner.environment }}", setup)
         script = textwrap.dedent(setup.split("run: |\n", 1)[1]).strip()
         for platform, system, arch, accepted in (
-            ("self-hosted", "macOS", "ARM64", False),
+            ("self-hosted", "macOS", "ARM64", True),
+            ("self-hosted", "macOS", "X64", False),
             ("github-hosted", "Linux", "ARM64", False),
             ("github-hosted", "macOS", "X64", False),
-            ("github-hosted", "macOS", "ARM64", True),
+            ("github-hosted", "macOS", "ARM64", False),
         ):
             with self.subTest(platform=platform, system=system, arch=arch), tempfile.TemporaryDirectory() as root:
                 exports = Path(root) / "exports"
                 result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
                                         env={**os.environ, "PACKAGING_ENVIRONMENT": platform,
+                                             "RUNNER_NAME": "container-compose-release-StevesM5Pro",
+                                             "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
                                              "RUNNER_OS": system, "RUNNER_ARCH": arch,
                                              "RUNNER_TEMP": root, "GITHUB_ENV": str(exports)})
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
@@ -2006,7 +2012,66 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
         self.assertIn("compose/bin/compose", renderer)
         self.assertIn('if [[ "${RELEASE_PRERELEASE}" != "true" ]]', renderer)
         self.assertIn("isImmutable", renderer)
-        self.assertEqual(renderer.count('"${version_policy_args[@]}"'), 2)
+        self.assertNotIn("version_policy_args", renderer)
+        self.assertIn("set -- --omit-version", renderer)
+        self.assertIn("missing unique published digest", renderer)
+
+    def test_renderer_uses_staged_assets_and_system_bash_for_both_lanes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tap = root / "tap"
+            tap.mkdir()
+            subprocess.run(["git", "init", "-q", str(tap)], check=True)
+            (root / "Formula").mkdir()
+            (root / "Formula/container.rb").write_text(
+                'class Container < Formula\n  url "https://example.org/a"\n  version "1"\n'
+                '  sha256 "abc"\n  def caveats\n    <<~EOS\n'
+                '      This formula installs the test prebuilt package asset:\n'
+                '        old.tar.gz\n    EOS\n  end\nend\n')
+            gh = root / "gh"
+            gh.write_text('#!/bin/bash\n[[ "$1:$2" == release:view ]] || exit 42\n'
+                          'printf "%s\n" "$SNAPSHOT"\n')
+            gh.chmod(0o755)
+            assets = []
+            for name, entry in (("plugin.tar.gz", "compose/bin/compose"), ("host.tar.gz", "./bin/container")):
+                with tarfile.open(root / name, "w:gz") as archive:
+                    archive.addfile(tarfile.TarInfo(entry))
+                digest = hashlib.sha256((root / name).read_bytes()).hexdigest()
+                (root / (name + ".sha256")).write_text(f"{digest}  {name}\n")
+                for filename in (name, name + ".sha256"):
+                    data = (root / filename).read_bytes()
+                    assets.append(dict(name=filename, state="uploaded", size=len(data),
+                                       digest="sha256:" + hashlib.sha256(data).hexdigest()))
+            env = dict(PATH=f"{root}:{os.environ['PATH']}", HOME=tmp, GH_TOKEN="fixture",
+                       RUNNER_TEMP=tmp, RELEASE_REPOSITORY="stephenlclarke/container-compose",
+                       RELEASE_TAG="0.16.1", RELEASE_LABEL="test", ASSET="plugin.tar.gz",
+                       FORMULA="container-compose.rb", FORMULA_CLASS="ContainerCompose",
+                       FORMULA_VERSION="0.16.1", PLUGIN_VERSION="0.16.1", RUNTIME_ASSET="host.tar.gz",
+                       RUNTIME_VERSION="0.16.1", RUNTIME_FORMULA="container", CONTAINER_FORMULA="container.rb",
+                       CONTAINER_FORMULA_CLASS="Container", CONTAINER_COMPOSE_FORMULA="container-compose",
+                       COMPOSE_SOURCE_DIR=str(ROOT), CONTAINER_SOURCE_DIR=tmp, TAP_DIR=str(tap))
+            candidate = root / "candidate/Tools/release"
+            candidate.mkdir(parents=True)
+            (candidate / "update-homebrew-formula.py").write_text("raise SystemExit(42)")
+            (tap / "Formula").mkdir()
+            (tap / "Formula/container-compose.rb").write_text('resource "signed-payload" do\nend\n')
+            (candidate / TEMPLATE.name).write_text("obsolete candidate recipe")
+            env["COMPOSE_SOURCE_DIR"] = str(root / "candidate")
+            for current in (True, False):
+                env.update(RELEASE_PRERELEASE=str(current).lower(), SNAPSHOT=json.dumps(dict(
+                    tagName=env["RELEASE_TAG"], isDraft=False, isImmutable=True,
+                    isPrerelease=current, assets=assets)))
+                result = subprocess.run(["/bin/bash", str(FORMULA_RENDERER)], env=env,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("Downloading", result.stdout)
+                for key in ("FORMULA", "CONTAINER_FORMULA"):
+                    text = (tap / "Formula" / env[key]).read_text()
+                    self.assertIn("/0.16.1/", text)
+                    self.assertEqual('  version "0.16.1"' in text, current)
+                    if key == "FORMULA":
+                        self.assertIn('if (buildpath/"compose").directory?', text)
+                        self.assertNotIn("obsolete candidate recipe", text)
 
     def test_stable_package_verifier_requires_homebrew_derived_version(self) -> None:
         verifier = self.script[
@@ -2071,7 +2136,7 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
                 "- name: Retain active and stable benchmark assets"
             ) : workflow.index("  repair-stable-tap:")
         ]
-        self.assertIn("steps.lane.outputs.update_tap == 'true'", retention)
+        self.assertIn("needs.package.outputs.update_tap == 'true'", retention)
         self.assertIn(
             "needs.resolve-publish-context.outputs.ref_type == 'branch'", retention
         )
@@ -2514,7 +2579,7 @@ github_cli() {{
             "for component in container-builder-shim container",
             fail_fast,
         )
-        self.assertIn('gh api "repos/${repository}/commits/main"', fail_fast)
+        self.assertIn('gh api "repos/${repository}/git/ref/tags/$tag"', fail_fast)
         self.assertIn(
             "update the stack pin before packaging",
             fail_fast,
@@ -2884,7 +2949,7 @@ github_cli() {{
         self.assertIn('--commit "${PUBLISH_SHA}"', workflow)
         self.assertNotIn('formula_version="current.${short_sha}"', workflow)
         self.assertIn(
-            "FORMULA_VERSION: ${{ steps.lane.outputs.formula_version }}",
+            "FORMULA_VERSION: ${{ needs.package.outputs.formula_version }}",
             workflow,
         )
         self.assertIn('runtime_version="${FORMULA_VERSION}"', workflow)
@@ -2946,7 +3011,7 @@ github_cli() {{
         self.assertIn("Attest exact Current VM-init authority", workflow)
         self.assertIn("Upload exact Current VM-init workflow artifact", workflow)
         self.assertIn(
-            '"${{ steps.current-init-image.outputs.local_asset }}"', workflow
+            '"${{ runner.temp }}/${{ needs.package.outputs.guest }}"', workflow
         )
         self.assertIn('--current-asset "${CURRENT_INIT_ASSET}"', workflow)
         self.assertIn('--current-asset "${CURRENT_INIT_ASSET}.sha256"', workflow)
@@ -4158,14 +4223,19 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn('cat "$archive.sha256"', recovery)
         self.assertIn('gh attestation verify "$archive"', recovery)
         self.assertIn('--source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners', recovery)
-        for name in ("Build release package", "Attest release package", "Upload workflow artifact"):
+        publisher = package.split("  publish:\n", 1)[1].split("  repair-stable-tap:", 1)[0]
+        self.assertIn("runs-on: ubuntu-24.04", publisher)
+        self.assertIn("if: needs.package.outputs.reused != 'true'", publisher)
+        self.assertLess(publisher.index('shasum -a 256 -c -'), publisher.index('Attest release package'))
+        self.assertNotIn('DEVELOPER_ID_APPLICATION_P12', publisher)
+        for name in ("Build release package", "Upload workflow artifact"):
             self.assertIn(f"- name: {name}\n        if: steps.recovered-package.outputs.reused != 'true'", package)
         self.assertIn("- name: Verify Developer ID signed release archives\n        shell: bash", package)
 
     def test_package_build_uses_manifest_paths_without_swiftpm_edits(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
         package_build = workflow[
-            workflow.index("- name: Verify containerization dependency ref") : workflow.index(
+            workflow.index("- name: Resolve container ref") : workflow.index(
                 "- name: Build release package"
             )
         ]
@@ -4322,6 +4392,8 @@ formula_digest="sha256:${DIGEST}"
             ci.index("- name: Enforce SonarQube failures when the service is available") :
         ]
         self.assertIn("timeout-minutes: 250", runtime_job)
+        self.assertIn("runs-on: ubuntu-24.04", runtime_job)
+        self.assertIn('scanner_flavor="linux-x64"', sonar_install)
         self.assertIn("- resolve-canonical-main", runtime_job)
         self.assertIn("continue-on-error: true", sonar)
         self.assertIn("timeout-minutes: 180", sonar)
@@ -4426,7 +4498,7 @@ formula_digest="sha256:${DIGEST}"
         self.assertLess(ci.index("merge-runtime-coverage.py"), ci.index("- name: Retain canonical Sonar inputs"))
         self.assertLess(ci.index("- name: Retain canonical Sonar inputs"), ci.index("- name: SonarQube scan"))
         self.assertIn(
-            'gpg_home="$(mktemp -d /private/tmp/container-compose-sonar-gpg.XXXXXX)"',
+            'gpg_home="$(mktemp -d /tmp/container-compose-sonar-gpg.XXXXXX)"',
             sonar_install,
         )
         self.assertIn('gpgconf --homedir "$gpg_home" --launch gpg-agent', sonar_install)
@@ -4818,11 +4890,11 @@ formula_digest="sha256:${DIGEST}"
 
         self.assertIn("- name: Attest stable release authority", workflow)
         self.assertIn(
-            "subject-path: ${{ steps.authority-bundle.outputs.local_asset }}",
+            "subject-path: ${{ runner.temp }}/${{ needs.package.outputs.authority }}",
             workflow,
         )
         self.assertIn(
-            '"${{ steps.authority-bundle.outputs.local_asset }}.sha256"',
+            '"${{ runner.temp }}/${{ needs.package.outputs.authority }}.sha256"',
             workflow,
         )
         self.assertIn('"stable-release-authority.tar.gz"', retention)
@@ -5045,7 +5117,9 @@ formula_digest="sha256:${DIGEST}"
             coverage_start : makefile.index("go-test:", coverage_start)
         ]
 
-        self.assertEqual(coverage.count("find -L .build"), 5)
+        self.assertIn(".build/debug/codecov", coverage)
+        self.assertIn("Tools/coverage/export_swift.py", coverage)
+        self.assertNotIn("container-composePackageTests", coverage)
         self.assertNotRegex(coverage, r"find \.build(?:\s|$)")
 
     def test_release_gate_fingerprint_tracks_archive_and_parity_inputs(self) -> None:
@@ -5810,11 +5884,11 @@ formula_digest="sha256:${DIGEST}"
     ) -> None:
         workflow = STABLE_GATE_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn(
-            "runs-on: xcode-27",
+            "runs-on: [self-hosted, macOS, ARM64, compose-mbp]",
             workflow,
         )
-        self.assertIn('[[ "$RUNNER_ENVIRONMENT" == github-hosted', workflow)
-        self.assertNotIn("self-hosted", workflow)
+        self.assertIn('[[ "$RUNNER_NAME" == container-compose-release-StevesM5Pro', workflow)
+        self.assertIn("github.ref == 'refs/heads/main' && github.ref_protected", workflow)
         self.assertIn("stable tag %s is not GitHub-verified", workflow)
         self.assertIn(
             "stable release control must run from the exact current main revision",
@@ -5874,7 +5948,7 @@ formula_digest="sha256:${DIGEST}"
             workflow,
         )
         self.assertIn("git -C homebrew-tap rev-parse HEAD", workflow)
-        self.assertIn("Verify hosted stable toolchain", workflow)
+        self.assertIn("Verify the protected stable runner and toolchain", workflow)
         self.assertNotIn("Select supported Bash 5 runtime", workflow)
         self.assertNotIn("brew install bash", workflow)
         self.assertIn("working-directory: container-compose", workflow)

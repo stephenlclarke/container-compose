@@ -7,13 +7,16 @@ class ContainerCompose < Formula
   license "Apache-2.0"
 
   depends_on arch: :arm64
-  depends_on macos: :sequoia
+  depends_on macos: :tahoe
   depends_on "stephenlclarke/tap/container"
 
   def install
     plugin = libexec/"container-plugins/compose"
-    payload = (buildpath/"compose").directory? ? Dir["compose/*"] : Dir["*"]
-    plugin.install payload
+    if (buildpath/"compose").directory?
+      plugin.install Dir["compose/*"]
+    else
+      plugin.install Dir["*"]
+    end
 
     bin.install_symlink plugin/"bin/compose" => "container-compose"
   end
@@ -38,7 +41,8 @@ class ContainerCompose < Formula
     assert_path_exists libexec/"container-plugins/compose/config.toml"
     assert_path_exists libexec/"container-plugins/compose/resources/container-compose-icon.png"
     assert_predicate libexec/"container-plugins/compose/resources/compose-normalizer", :executable?
-    assert_predicate libexec/"container-plugins/compose/resources/volume-initializer/compose-volume-initializer-linux-arm64", :executable?
-    assert_predicate libexec/"container-plugins/compose/resources/volume-initializer/compose-volume-initializer-linux-amd64", :executable?
+    helpers = libexec/"container-plugins/compose/resources/volume-initializer"
+    assert_predicate helpers/"compose-volume-initializer-linux-arm64", :executable?
+    assert_predicate helpers/"compose-volume-initializer-linux-amd64", :executable?
   end
 end

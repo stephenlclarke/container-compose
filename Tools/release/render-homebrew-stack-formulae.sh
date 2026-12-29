@@ -37,7 +37,6 @@ REQUIRED_VARIABLES=(
   CONTAINER_FORMULA
   CONTAINER_FORMULA_CLASS
   CONTAINER_COMPOSE_FORMULA
-  COMPOSE_SOURCE_DIR
   CONTAINER_SOURCE_DIR
   TAP_DIR
 )
@@ -73,11 +72,13 @@ require_release_inputs() {
       ;;
   esac
 
-  if [[ ! -f "${COMPOSE_SOURCE_DIR}/Tools/release/update-homebrew-formula.py" ]]; then
-    error "Compose formula updater is missing: ${COMPOSE_SOURCE_DIR}/Tools/release/update-homebrew-formula.py"
+  if [[ ! -f "${RELEASE_TOOL_DIR}/update-homebrew-formula.py" ]]; then
+    error "Compose formula updater is missing: ${RELEASE_TOOL_DIR}/update-homebrew-formula.py"
   fi
-  if [[ ! -f "${COMPOSE_SOURCE_DIR}/Tools/release/container-compose.rb.in" ]]; then
-    error "Compose formula template is missing: ${COMPOSE_SOURCE_DIR}/Tools/release/container-compose.rb.in"
+  # A corrected install recipe can promote an already signed candidate.
+  # Keep the updater and its recipe on the same pinned control revision.
+  if [[ ! -f "${RELEASE_TOOL_DIR}/container-compose.rb.in" ]]; then
+    error "Compose formula template is missing: ${RELEASE_TOOL_DIR}/container-compose.rb.in"
   fi
   if [[ ! -f "${RELEASE_TOOL_DIR}/update-homebrew-container-formula.py" ]]; then
     error "container formula updater is missing: ${RELEASE_TOOL_DIR}/update-homebrew-container-formula.py"
@@ -100,9 +101,13 @@ verify_published_release() {
   for ((attempt = 1; attempt <= max_attempts; attempt++)); do
     if details="$(gh release view "${RELEASE_TAG}" \
       --repo "${RELEASE_REPOSITORY}" \
-      --json tagName,isDraft,isImmutable,isPrerelease \
-      --jq '[.tagName, .isDraft, .isImmutable, .isPrerelease] | @tsv' 2>&1)"; then
-      IFS=$'\t' read -r actual_tag is_draft is_immutable is_prerelease <<<"${details}"
+      --json tagName,isDraft,isImmutable,isPrerelease,assets \
+      2>&1)"; then
+      RELEASE_ASSETS="$(jq -ce '.assets' <<<"$details")"
+      readonly RELEASE_ASSETS
+      IFS=$'\t' read -r actual_tag is_draft is_immutable is_prerelease <<<"$(
+        jq -r '[.tagName, .isDraft, .isImmutable, .isPrerelease] | @tsv' <<<"$details"
+      )"
       if [[ "${actual_tag}" != "${RELEASE_TAG}" || "${is_draft}" != "false" || \
         "${is_immutable}" != "true" || \
         "${is_prerelease}" != "${RELEASE_PRERELEASE}" ]]; then
@@ -125,8 +130,21 @@ verify_published_release() {
 # Download one immutable release asset with bounded retries for transient API failures.
 download_release_asset() {
   local asset="$1" attempt exit_status
-  local max_attempts=6
-
+  local max_attempts=6 digest staged
+  [[ "$asset" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || error "invalid asset name: $asset"
+  digest="$(jq -er --arg name "$asset" '
+    map(select(.name == $name and .state == "uploaded" and .size > 0))
+    | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))
+  ' <<<"$RELEASE_ASSETS")" || error "missing unique published digest for $asset"
+  # The package job has already staged these bytes. A stand-alone repair may not.
+  staged="${RUNNER_TEMP:-$TMP_DIR}/$asset"
+  if [[ "$staged" != "$TMP_DIR/$asset" && -f "$staged" && ! -L "$staged" ]]; then
+    cp "$staged" "$TMP_DIR/$asset"
+    if [[ "sha256:$(shasum -a 256 "$TMP_DIR/$asset" | awk '{print $1}')" == "$digest" ]]; then
+      printf '%s\n' "${digest#sha256:}" > "$TMP_DIR/$asset.digest"
+      return 0
+    fi
+  fi
   for ((attempt = 1; attempt <= max_attempts; attempt++)); do
     rm -f "${TMP_DIR}/${asset}"
     printf 'Downloading %s from %s (attempt %s/%s)\n' \
@@ -136,6 +154,9 @@ download_release_asset() {
       --pattern "${asset}" \
       --dir "${TMP_DIR}"; then
       if [[ -s "${TMP_DIR}/${asset}" ]]; then
+        [[ "sha256:$(shasum -a 256 "$TMP_DIR/$asset" | awk '{print $1}')" == "$digest" ]] ||
+          error "published digest mismatch for $asset"
+        printf '%s\n' "${digest#sha256:}" > "$TMP_DIR/$asset.digest"
         return 0
       fi
       exit_status=1
@@ -158,7 +179,7 @@ verify_release_checksum() {
   if [[ ! "${expected_sha}" =~ ^[0-9a-f]{64}$ ]]; then
     error "release checksum is invalid for ${asset}: ${expected_sha:-missing}"
   fi
-  actual_sha="$(shasum -a 256 "${TMP_DIR}/${asset}" | awk '{ print $1 }')"
+  actual_sha="$(cat "$TMP_DIR/$asset.digest")"
   if [[ "${actual_sha}" != "${expected_sha}" ]]; then
     error "release checksum mismatch for ${asset}: expected ${expected_sha}, got ${actual_sha}"
   fi
@@ -168,10 +189,10 @@ verify_release_checksum() {
 # Require a complete package archive and a binary at its expected stable path.
 verify_archive_entry() {
   local asset="$1" entry="$2" label="$3"
-  if ! tar -tzf "${TMP_DIR}/${asset}" >/dev/null; then
+  if ! tar -tzf "${TMP_DIR}/${asset}" > "$TMP_DIR/archive-list"; then
     error "published ${label} package archive is corrupt: ${asset}"
   fi
-  if ! tar -tzf "${TMP_DIR}/${asset}" | grep -Fx "${entry}" >/dev/null; then
+  if ! grep -Fx "${entry}" "$TMP_DIR/archive-list" >/dev/null; then
     error "published ${label} package is missing ${entry}: ${asset}"
   fi
 }
@@ -179,10 +200,12 @@ verify_archive_entry() {
 # Render both tap-owned formulae from the verified immutable release assets.
 main() {
   local compose_sha runtime_sha compose_url runtime_url
-  local -a version_policy_args=()
+  # Positional arguments expand safely even when empty under macOS Bash 3.2.
+  set --
 
   require_release_inputs
   need_command gh
+  need_command jq
   need_command git
   need_command python3
   need_command ruby
@@ -211,17 +234,17 @@ main() {
   compose_url="https://github.com/${RELEASE_REPOSITORY}/releases/download/${RELEASE_TAG}/${ASSET}"
   runtime_url="https://github.com/${RELEASE_REPOSITORY}/releases/download/${RELEASE_TAG}/${RUNTIME_ASSET}"
   if [[ "${RELEASE_PRERELEASE}" != "true" ]]; then
-    version_policy_args+=(--omit-version)
+    set -- --omit-version
   fi
 
-  python3 "${COMPOSE_SOURCE_DIR}/Tools/release/update-homebrew-formula.py" \
+  python3 "${RELEASE_TOOL_DIR}/update-homebrew-formula.py" \
     --formula "${TAP_DIR}/Formula/${FORMULA}" \
-    --template "${COMPOSE_SOURCE_DIR}/Tools/release/container-compose.rb.in" \
+    --template "${RELEASE_TOOL_DIR}/container-compose.rb.in" \
     --formula-class "${FORMULA_CLASS}" \
     --runtime-formula "${RUNTIME_FORMULA}" \
     --url "${compose_url}" \
     --version "${FORMULA_VERSION}" \
-    "${version_policy_args[@]}" \
+    "$@" \
     --plugin-version "${PLUGIN_VERSION}" \
     --asset "${ASSET}" \
     --label "${RELEASE_LABEL}" \
@@ -235,7 +258,7 @@ main() {
     --url "${runtime_url}" \
     --sha256 "${runtime_sha}" \
     --version "${RUNTIME_VERSION}" \
-    "${version_policy_args[@]}" \
+    "$@" \
     --label "${RELEASE_LABEL}" \
     --asset "${RUNTIME_ASSET}"
 

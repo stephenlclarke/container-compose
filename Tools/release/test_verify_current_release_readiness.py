@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import importlib.util
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -89,6 +90,47 @@ class VerifyCurrentReleaseReadinessTests(unittest.TestCase):
             tag=self.tag,
             sha=self.sha,
         )
+
+    def test_automatic_reuse_requires_complete_diff_and_verified_distribution(self):
+        head = "c" * 40
+        compare = dict(status="ahead", merge_base_commit=dict(sha=self.sha), commits=[dict(sha=head)],
+                       files=[dict(filename="Tools/ci/reuse_checks.py", status="modified")])
+        payload = self.payload()
+        responses = [dict(sha=head), payload["compose_formula"], compare,
+                     dict(object=dict(sha=self.sha, type="commit")), payload["release"],
+                     payload["runs"], payload["container_formula"]]
+        for asset in payload["release"]["assets"]:
+            asset.update(state="uploaded", size=100)
+        with patch.object(self.module, "github", side_effect=responses):
+            self.assertEqual(self.module.reusable_current(self.repository, head), self.tag)
+        compare["files"].append(dict(filename=".github/workflows/prebuilt-binaries.yml", status="modified"))
+        before = "resolver\n  release-preflight:\npackage"
+        for after, expected in ((before.replace("resolver", "check"), self.tag), (before + " changed", "")):
+            with patch.object(self.module, "github", side_effect=responses[:3] + [before, after] + responses[3:]):
+                self.assertEqual(self.module.reusable_current(self.repository, head), expected)
+        step = "\n      - name: Download only this run's sealed packages\n        uses: actions/download-artifact@"
+        old = before + step + "37930b1c2abaa49bbe596cd826c3c89aef350131 # v7\n"
+        new = before + step + "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+        for after, expected in ((new, self.tag), (new + "changed", ""), (new.replace("9000", "abcd"), "")):
+            with patch.object(self.module, "github", side_effect=responses[:3] + [old, after] + responses[3:]):
+                self.assertEqual(self.module.reusable_current(self.repository, head), expected)
+        compare["files"].pop()
+        payload["runs"]["workflow_runs"][0]["conclusion"] = "failure"
+        with patch.object(self.module, "github", side_effect=responses), self.assertRaises(self.module.ReadinessError):
+            self.module.reusable_current(self.repository, head)
+        for change in (dict(status="diverged"), dict(files=compare["files"] * 300),
+                       dict(files=[]), dict(commits=[dict(sha=self.sha)]),
+                       dict(files=[dict(filename="Tools/ci/reuse_checks.py", status="renamed")])):
+            self.assertFalse(self.module.same_package(dict(compare, **change), self.sha, head))
+        for path in (".github/workflows/ci.yml", ".github/workflows/guest-producer.yml",
+                     ".github/workflows/codeql.yml", ".github/workflows/docs.yml",
+                     "Tools/ci/test_release_stage_git_history.py"):
+            item = dict(filename=path, status="modified")
+            self.assertTrue(self.module.same_package(dict(compare, files=[item]), self.sha, head))
+        for path in ("Sources/A.swift", "Package.resolved", "Tools/release/stack-refs.json",
+                     "Tools/release/package.sh", "Makefile", "unknown"):
+            item = dict(filename=path, status="modified")
+            self.assertFalse(self.module.same_package(dict(compare, files=compare["files"] + [item]), self.sha, head))
 
     def test_accepts_the_complete_exact_authority(self) -> None:
         self.assertEqual(self.verify(self.payload()), "2026-09-11T20:10:00Z")

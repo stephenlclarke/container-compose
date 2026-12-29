@@ -30,7 +30,7 @@ SCRIPT = Path(__file__).with_name("fetch-container-runtime-release.sh")
 class FetchRuntimeTests(unittest.TestCase):
     def test_only_installs_checksum_and_provenance_matched_bytes(self) -> None:
         for case in (
-            "valid", "metadata", "wrong-runtime-digest", "wrong-repo", "wrong-tag", "draft", "unpublished", "moved-tag",
+            "valid", "metadata", "recovered", "wrong-invocation", "wrong-build", "wrong-runtime-digest", "wrong-repo", "wrong-tag", "draft", "unpublished", "moved-tag",
             "changed-bytes", "bad-provenance", "engine-drift", "guest-drift", "apple-pin",
             "duplicate-pin", "missing-pin", "stack-drift", "consumer-drift",
         ):
@@ -68,6 +68,13 @@ class FetchRuntimeTests(unittest.TestCase):
                         "sha256": hashlib.sha256(b"fixture").hexdigest(),
                     },
                 }}}))
+                controller = "8" * 40
+                runs = f"https://github.com/{producer}/actions/runs"
+                if case in {"recovered", "wrong-invocation", "wrong-build"}:
+                    document = json.loads(refs.read_text())
+                    document["components"]["container"]["runtimeRelease"]["recovery"] = dict(
+                        workflowCommit=controller, run=10, attempt=1, build=12 if case == "wrong-build" else 11)
+                    refs.write_text(json.dumps(document))
                 # Stand in for GitHub; never read credentials or contact the network.
                 gh = work / "gh"
                 gh.write_text("""#!/bin/sh
@@ -84,6 +91,9 @@ elif [ "$1" = release ]; then
     test "$*" = "release download $TAG --repo $PRODUCER --pattern $asset --dir ${9}"
     touch "$DOWNLOAD_MARKER"
     printf %s "$PAYLOAD" > "${9}/$asset"
+elif test "$CASE" = recovered || test "$CASE" = wrong-invocation; then
+    test "$*" = "attestation verify $3 --repo $PRODUCER --signer-workflow $PRODUCER/.github/workflows/prebuilt-binaries.yml --source-ref refs/heads/main --source-digest $CONTROLLER --deny-self-hosted-runners --format json"
+    printf %s "$ATTESTATION"
 else
     test "$*" = "attestation verify $3 --repo $PRODUCER --signer-workflow $PRODUCER/.github/workflows/prebuilt-binaries.yml --source-ref refs/heads/main --source-digest $SOURCE --deny-self-hosted-runners"
     test "$CASE" != bad-provenance
@@ -98,7 +108,14 @@ fi
                         "SOURCE": source, "TAG": tag, "PRODUCER": producer, "CASE": case,
                         "PRODUCER_LOCK": json.dumps({"pins": runtime_pins}),
                         "DOWNLOAD_MARKER": str(work / "downloaded"),
+                        "CONTROLLER": controller,
+                        "ATTESTATION": json.dumps([{"verificationResult": {"statement": {
+                            "predicate": {"runDetails": {"metadata": {
+                                "invocationId": runs + ("/9/attempts/1" if case == "wrong-invocation" else "/10/attempts/1")
+                            }}}, "subject": [{"digest": {"sha256": hashlib.sha256(b"fixture").hexdigest()}}]
+                        }}}]),
                         "RELEASE_JSON": json.dumps({
+                            "body": f"Commit: {source}\nRecovered from {runs}/11 by workflow commit {controller}.",
                             "tag_name": tag, "draft": case == "draft", "prerelease": True,
                             "assets": [{
                                 "name": "container-homebrew-main-release-arm64.tar.gz",
@@ -118,7 +135,7 @@ fi
                     },
                     capture_output=True, text=True, check=False,
                 )
-                if case == "valid":
+                if case in {"valid", "recovered"}:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(output.read_bytes(), b"fixture")
                 elif case == "metadata":
@@ -129,5 +146,5 @@ fi
                     self.assertFalse(output.exists())
                 self.assertEqual(
                     (work / "downloaded").exists(),
-                    case in {"valid", "changed-bytes", "bad-provenance"},
+                    case in {"valid", "changed-bytes", "bad-provenance", "recovered", "wrong-invocation"},
                 )

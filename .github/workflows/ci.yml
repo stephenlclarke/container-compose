@@ -52,6 +52,19 @@ jobs:
     name: Detect Relevant Changes
     runs-on: ubuntu-24.04
     outputs:
+      mac_allowed: >-
+        ${{ github.repository == 'stephenlclarke/container-compose' &&
+            github.actor == 'stephenlclarke' && github.triggering_actor == 'stephenlclarke' &&
+            ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              (github.event.pull_request.user.login == 'stephenlclarke' ||
+               (github.event.pull_request.user.id == 49699333 &&
+                github.event.pull_request.user.login == 'dependabot[bot]' &&
+                startsWith(github.head_ref, 'dependabot/') &&
+                github.event.action == 'synchronize' && github.event.sender.id == 22142777 &&
+                github.event.after == github.event.pull_request.head.sha))) ||
+             (github.ref == 'refs/heads/main' && github.ref_protected) ||
+             (github.event_name == 'push' && github.ref_type == 'tag')) }}
       markdown_verified: ${{ steps.previous.outputs.markdown }}
       handoff_verified: ${{ steps.previous.outputs.handoff }}
       source: ${{ steps.previous.outputs.source }}
@@ -63,7 +76,7 @@ jobs:
       matrix: ${{ steps.previous.outputs.matrix }}
       heavy: ${{ steps.filter.outputs.heavy }}
       tools: ${{ steps.filter.outputs.tools }}
-      runtime: ${{ steps.filter.outputs.runtime }}
+      runtime: ${{ steps.previous.outputs.sonar == 'true' && 'false' || steps.filter.outputs.runtime }}
       handoff: ${{ steps.filter.outputs.handoff }}
     steps:
       - name: Checkout change classifier
@@ -136,6 +149,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAVY: ${{ steps.filter.outputs.heavy }}
         run: python3 Tools/ci/reuse_checks.py ci
+
+      - name: Confirm verified source checks
+        if: steps.previous.outputs.source == 'true'
+        run: echo 'Verified source checks.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Confirm verified ci tool tests
         if: steps.previous.outputs.ci == 'true'
@@ -272,19 +289,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HAWKEYE_AUTO_INSTALL: "1"
 
+  mac-admission:
+    name: Explain blocked Mac checks
+    needs: changes
+    if: >-
+      needs.changes.outputs.mac_allowed != 'true' &&
+      ((needs.changes.outputs.heavy == 'true' && needs.changes.outputs.stock != 'true') ||
+       (needs.changes.outputs.runtime == 'true' && needs.changes.outputs.enhanced != 'true'))
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo '::error::Mac tests require owner review. Push the reviewed Dependabot revision or use an owner branch. See docs/guides/BUILD.md.'
+          exit 1
+
   stock_runtime:
     name: Stock Apple Runtime
     needs: changes
-    if: needs.changes.outputs.heavy == 'true' && needs.changes.outputs.stock != 'true'
-    runs-on: xcode-27
+    if: >-
+      needs.changes.outputs.mac_allowed == 'true' &&
+      needs.changes.outputs.heavy == 'true' && needs.changes.outputs.stock != 'true'
+    runs-on: [self-hosted, macOS, ARM64, compose-mbp]
     timeout-minutes: 45
     env:
       CONTAINER_COMPOSE_BUILD_PROFILE: stock
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
     steps:
-      - name: Require a GitHub hosted runner
+      - name: Require the dedicated Compose MBP
         shell: bash
-        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == self-hosted && "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]
+          [[ "$RUNNER_NAME" == container-compose-release-StevesM5Pro ]]
 
       - name: Check Xcode 27.3
         shell: bash
@@ -296,6 +331,7 @@ jobs:
       - name: Checkout container-compose
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           path: container-compose
           fetch-depth: 0
 
@@ -311,7 +347,19 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: container-compose/Tools/compose-normalizer/go.mod
-          cache-dependency-path: container-compose/Tools/compose-normalizer/go.sum
+          cache: false
+
+      - name: Reuse local stock build products
+        working-directory: container-compose
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="$({ swift --version; xcodebuild -version; shasum -a 256 Package.swift Package.resolved; } |
+            shasum -a 256 | awk '{ print $1 }')"
+          [[ "$key" =~ ^[a-f0-9]{64}$ ]]
+          root="$HOME/Library/Caches/container-compose/ci/stock/$key"
+          mkdir -p "$root"
+          ln -s "$root" .build
 
       - name: Verify stock dependency authority
         working-directory: container-compose
@@ -379,19 +427,20 @@ jobs:
       - changes
       - resolve-canonical-main
     if: >
+      needs.changes.outputs.mac_allowed == 'true' &&
       (needs.changes.outputs.runtime == 'true' || (github.ref == 'refs/heads/main' && needs.changes.outputs.heavy == 'true')) &&
       needs.resolve-canonical-main.result == 'success' && needs.changes.outputs.enhanced != 'true'
-    # This lane compiles and exercises unit/CLI coverage only. Keep VM-backed
-    # integration in the recoverable release graph and use a managed runner
-    # here so a host broker disconnect cannot revoke an otherwise valid build.
-    runs-on: xcode-27
+    runs-on: [self-hosted, macOS, ARM64, compose-mbp]
     timeout-minutes: 90
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
     steps:
-      - name: Require a GitHub hosted runner
+      - name: Require the dedicated Compose MBP
         shell: bash
-        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == self-hosted && "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]
+          [[ "$RUNNER_NAME" == container-compose-release-StevesM5Pro ]]
 
       - name: Check Xcode 27.3
         shell: bash
@@ -403,6 +452,7 @@ jobs:
       - name: Checkout container-compose
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           path: container-compose
           fetch-depth: 0
 
@@ -464,6 +514,7 @@ jobs:
       - name: Checkout container dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           repository: stephenlclarke/container
           path: container
           ref: ${{ steps.container-ref.outputs.ref }}
@@ -472,6 +523,7 @@ jobs:
         if: steps.stack-refs.outputs.containerization_ref != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           repository: stephenlclarke/containerization
           path: containerization
           ref: ${{ steps.stack-refs.outputs.containerization_ref }}
@@ -506,6 +558,8 @@ jobs:
           set -euo pipefail
           {
             swift --version 2>&1
+            xcodebuild -version
+            git -C container-compose rev-parse HEAD:Sources HEAD:Tests
             printf 'container_ref=%s\n' "${{ steps.container-ref.outputs.ref }}"
             printf 'containerization_ref=%s\n' "${{ steps.stack-refs.outputs.containerization_ref }}"
             shasum -a 256 container-compose/Package.swift container-compose/Package.resolved
@@ -516,16 +570,15 @@ jobs:
             fi
           } | shasum -a 256 | awk '{ printf "fingerprint=%s\n", $1 }' >> "$GITHUB_OUTPUT"
 
-      - name: Cache SwiftPM build artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            container-compose/.build
-            container-compose/.swiftpm
-            ~/Library/Caches/org.swift.swiftpm
-          key: ${{ runner.os }}-${{ runner.arch }}-macos26-swiftpm-v2-${{ steps.swiftpm-cache.outputs.fingerprint }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-macos26-swiftpm-v2-
+      - name: Reuse local enhanced build products
+        env:
+          FINGERPRINT: ${{ steps.swiftpm-cache.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          [[ "$FINGERPRINT" =~ ^[a-f0-9]{64}$ ]]
+          root="$HOME/Library/Caches/container-compose/ci/enhanced/$FINGERPRINT"
+          mkdir -p "$root"
+          ln -s "$root" container-compose/.build
 
       - name: Use checked-out container dependency
         run: Tools/ci/use-stack-container.sh ../container
@@ -540,7 +593,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: container-compose/Tools/compose-normalizer/go.mod
-          cache-dependency-path: container-compose/Tools/compose-normalizer/go.sum
+          cache: false
 
       - name: Print toolchain versions
         run: |
@@ -555,7 +608,9 @@ jobs:
 
       - name: Run coverage gate
         timeout-minutes: 45
-        run: make coverage-check
+        run: |
+          make coverage-check
+          python3 Tools/coverage/validate_runtime_report.py enhanced coverage.xml
         working-directory: container-compose
         env:
           HAWKEYE_AUTO_INSTALL: "1"
@@ -591,8 +646,8 @@ jobs:
       needs.resolve-canonical-main.result == 'success' &&
       (needs.stock_runtime.result == 'success' || (needs.stock_runtime.result == 'skipped' && needs.changes.outputs.stock == 'true')) &&
       (needs.enhanced_runtime.result == 'success' || (needs.enhanced_runtime.result == 'skipped' && needs.changes.outputs.enhanced == 'true'))
-    # Keep both compilers parallel. A scanner retry needs only the reports.
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && 'macos-26' || 'ubuntu-24.04' }}
+    # A scanner retry needs only the verified reports.
+    runs-on: ubuntu-24.04
     timeout-minutes: 250
     steps:
       - name: Checkout container-compose
@@ -631,14 +686,14 @@ jobs:
           test -s sonar-main-recovery/Tools/compose-normalizer/coverage.out
 
       - name: Download stock adapter coverage
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stock-coverage-${{ github.sha }}
           path: reports
 
       - name: Download enhanced coverage
         if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: enhanced-coverage-${{ github.sha }}
           path: container-compose
@@ -717,25 +772,14 @@ jobs:
           SONAR_SCANNER_GPG_FINGERPRINT: 679F1EE92B19609DE816FDE81DB198F93525EC1A
           SONAR_SCANNER_VERSION: 8.1.0.6389
         run: |
-          case "$(uname -m)" in
-            arm64)
-              scanner_flavor="macosx-aarch64"
-              ;;
-            x86_64)
-              scanner_flavor="macosx-x64"
-              ;;
-            *)
-              printf 'Unsupported macOS architecture: %s\n' "$(uname -m)" >&2
-              exit 1
-              ;;
-          esac
-
+          test "$RUNNER_ARCH" = X64
+          scanner_flavor="linux-x64"
           scanner_name="sonar-scanner-cli-${SONAR_SCANNER_VERSION}-${scanner_flavor}"
           scanner_url="https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/${scanner_name}.zip"
           scanner_zip="${RUNNER_TEMP}/${scanner_name}.zip"
           scanner_signature="${scanner_zip}.asc"
           scanner_root="${RUNNER_TEMP}/sonar-scanner-cli"
-          gpg_home="$(mktemp -d /private/tmp/container-compose-sonar-gpg.XXXXXX)"
+          gpg_home="$(mktemp -d /tmp/container-compose-sonar-gpg.XXXXXX)"
 
           rm -rf "$scanner_root"
           mkdir -p "$scanner_root"
