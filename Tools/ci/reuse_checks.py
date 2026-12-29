@@ -263,6 +263,7 @@ def changed_paths(base, sha):
 # These exact paths distribute or inspect finished archives. Neither Swift
 # profile executes them. Changes still require source and tooling checks.
 DISTRIBUTION_ONLY = {
+    b"Tools/build/test_stack_make.py",
     b"Tools/release/release_components.py",
     b".github/workflows/stable-release-gate.yml",
     b".github/workflows/current-demo.yml",
@@ -324,7 +325,8 @@ def controller_checks(paths):
         return {"stock"}
     # The stock job invokes SwiftPM and go build directly. The enhanced
     # job runs make go-normalizer-build and must exercise the new flags.
-    component_release = policy | {b"Makefile", b".gitignore", b".github/workflows/prebuilt-binaries.yml",
+    component_release = policy | {b"Tools/build/test_stack_make.py", b"Makefile", b".gitignore",
+                                  b".github/workflows/prebuilt-binaries.yml",
                                   b"Tools/release/release_components.py", b"Tools/release/test_release_components.py",
                                   b"Tools/release/test_container_stack_release.py"}
     if {b"Makefile", b"Tools/release/release_components.py"} <= paths <= component_release:

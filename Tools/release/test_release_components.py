@@ -61,6 +61,20 @@ class ComponentTests(unittest.TestCase):
         with patch.dict(M["restore"].__globals__, verify_signer=lambda *_: signer):
             return M["restore"](self.archive, SOURCE, digest, self.keys, self.out, "certificate")
 
+    def test_power_readings_are_optional_and_filtered(self):
+        with patch.dict(M["machine_state"].__globals__,
+                        read=lambda cmd, *args, **kwargs: "private\n  powermode 2"
+                        if cmd.endswith("pmset") else "1"):
+            self.assertEqual(M["machine_state"](), "powermode=2 thermal=fair")
+        with patch("subprocess.check_output", side_effect=OSError):
+            self.assertEqual(M["machine_state"](), "powermode=unknown thermal=unknown")
+
+    def test_failed_build_still_reports_timing(self):
+        with patch("builtins.print") as log, self.assertRaises(ValueError):
+            with M["measure"]("compile"):
+                raise ValueError("compiler failed")
+        self.assertRegex(log.call_args.args[0], r"^Timing compile wall=[0-9.]+s cpu=[0-9.]+s$")
+
     def test_partial_change_only_invalidates_one_component(self):
         self.keys["compose"] = "changed"
         self.assertEqual(set(self.restore()), set(M["GO_TARGETS"]))

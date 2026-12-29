@@ -17,6 +17,7 @@
 
 """Select, compile and seal individual components for protected Current packages."""
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -65,6 +66,35 @@ def read(*cmd, **kwargs):
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def machine_state():
+    """Best-effort readings only. Do not print unrelated power settings."""
+    def sample(*cmd):
+        try:
+            return read(*cmd, timeout=2, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    mode = re.search(r"(?m)^\s*(?:low)?powermode\s+(\d+)", sample("/usr/bin/pmset", "-g"))
+    pressure = sample("/usr/bin/osascript", "-l", "JavaScript", "-e",
+                      'ObjC.import("Foundation"); $.NSProcessInfo.processInfo.thermalState')
+    thermal = {"0": "nominal", "1": "fair", "2": "serious", "3": "critical"}
+    return f"powermode={mode[1] if mode else 'unknown'} thermal={thermal.get(pressure, 'unknown')}"
+
+
+def cpu_seconds():
+    t = os.times()
+    return t.user + t.system + t.children_user + t.children_system
+
+
+@contextmanager
+def measure(phase):
+    start, cpu = time.monotonic(), cpu_seconds()
+    try:
+        yield
+    finally:
+        print(f"Timing {phase} wall={time.monotonic() - start:.3f}s cpu={cpu_seconds() - cpu:.3f}s", flush=True)
 
 
 def swift_key():
@@ -157,6 +187,8 @@ def restore(archive, commit, digest, keys, output, identity):
         for name, key in keys.items():
             record = prior.get(name, {})
             if record.get("key") != key:
+                reason = "inputs changed" if record else "no previous receipt"
+                print(f"Miss {name}: {reason}", flush=True)
                 continue
             member = package.getmember(MEMBERS[name])
             require(member.isfile(), "invalid component type")
@@ -167,6 +199,7 @@ def restore(archive, commit, digest, keys, output, identity):
             require(digest == BOOTSTRAP or record["sha256"] == sha(target), "component digest mismatch")
             require(re.fullmatch("[a-f0-9]{40}", record["source"]), "invalid component source")
             if name in IDENTIFIERS and not verify_signer(target, name, identity):
+                print(f"Miss {name}: signing certificate or identifier changed", flush=True)
                 target.unlink()
                 continue
             reused[name] = record["source"]
@@ -174,7 +207,7 @@ def restore(archive, commit, digest, keys, output, identity):
 
 
 def compile_missing(output, cache, commit, identity):
-    start = time.monotonic()
+    start, cpu = time.monotonic(), cpu_seconds()
     require(read("git", "rev-parse", "HEAD") == commit, "checkout mismatch")
     require(not read("git", "status", "--porcelain", "--untracked-files=all", "--ignored",
                      "--", *SWIFT_INPUTS, "Tools/compose-normalizer"), "dirty release inputs")
@@ -196,27 +229,27 @@ def compile_missing(output, cache, commit, identity):
         for name in keys:
             (output / name).unlink(missing_ok=True)
         reused = {}
-    print(f"Component selection {time.monotonic() - start:.2f}s", flush=True)
+    print(f"Component selection wall={time.monotonic() - start:.3f}s cpu={cpu_seconds() - cpu:.3f}s", flush=True)
     receipts = {}
     for name, key in keys.items():
         target = output / name
-        start = time.monotonic()
-        if name in reused:
-            print(f"Reuse {name} from {reused[name]} ({key[:32]})", flush=True)
-        else:
-            if name == "compose":
-                # Preserve incremental state outside checkout, scoped to this
-                # release compiler, SDK and build recipe. Source edits stay incremental.
-                scratch = cache / "swift-release-v1" / sha(SDK["LOCK"])
-                SDK["build"](SimpleNamespace(
-                    cache=Path.home() / "Library/Caches/container-compose/sdk",
-                    scratch=scratch, configuration="release", swift="/usr/bin/swift",
-                    flags=[], output=target), json.loads(SDK["LOCK"].read_bytes()))
+        with measure(name):
+            if name in reused:
+                print(f"Reuse {name} from {reused[name]} ({key[:32]})", flush=True)
             else:
-                subprocess.run(["go", "build", *GO_FLAGS, "-o", target, GO_TARGETS[name][2]],
-                               cwd=GO, env=environments[name], check=True)
-            print(f"Compiled {name} ({key[:32]}) in {time.monotonic() - start:.2f}s", flush=True)
-        receipts[name] = dict(source=reused.get(name, commit), key=key, sha256=sha(target))
+                if name == "compose":
+                    # Preserve incremental state outside checkout, scoped to this
+                    # release compiler, SDK and build recipe. Source edits stay incremental.
+                    scratch = cache / "swift-release-v1" / sha(SDK["LOCK"])
+                    SDK["build"](SimpleNamespace(
+                        cache=Path.home() / "Library/Caches/container-compose/sdk",
+                        scratch=scratch, configuration="release", swift="/usr/bin/swift",
+                        flags=[], output=target), json.loads(SDK["LOCK"].read_bytes()))
+                else:
+                    subprocess.run(["go", "build", *GO_FLAGS, "-o", target, GO_TARGETS[name][2]],
+                                   cwd=GO, env=environments[name], check=True)
+                print(f"Compiled {name} ({key[:32]})", flush=True)
+            receipts[name] = dict(source=reused.get(name, commit), key=key, sha256=sha(target))
     (output / "plan.json").write_text(json.dumps(dict(commit=commit, reused=list(reused), components=receipts)))
 
 
@@ -238,9 +271,15 @@ def seal(output, dist, flags):
 
 if __name__ == "__main__":
     if sys.argv[1] == "compile":
-        compile_missing(Path(sys.argv[2]).resolve(), Path.home() / "Library/Caches/container-compose/release",
-                        os.environ["CONTAINER_COMPOSE_COMMIT"], os.environ["DEVELOPER_ID_APPLICATION_IDENTITY"])
+        print("Before compilation", machine_state(), flush=True)
+        try:
+            with measure("compile"):
+                compile_missing(Path(sys.argv[2]).resolve(), Path.home() / "Library/Caches/container-compose/release",
+                                os.environ["CONTAINER_COMPOSE_COMMIT"], os.environ["DEVELOPER_ID_APPLICATION_IDENTITY"])
+        finally:
+            print("After compilation", machine_state(), flush=True)
     elif sys.argv[1] == "seal":
-        seal(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4:])
+        with measure("seal"):
+            seal(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4:])
     else:
         raise SystemExit("expected compile or seal")
