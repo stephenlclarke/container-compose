@@ -17,6 +17,7 @@
 
 """Test the evidence boundary for Compose CI without a running service."""
 
+import base64
 import hashlib
 import io
 from pathlib import Path
@@ -51,8 +52,11 @@ class ReuseTests(unittest.TestCase):
         for key, (name, *steps) in rc.STEPS.items():
             self.jobs[key] = dict(name=name, run_id=42, head_sha=HEAD, status="completed",
                                   conclusion="success", runner_name="GitHub Actions 1",
-                                  labels=["xcode-27" if key in rc.FILES else "ubuntu-24.04"],
+                                  labels=["ubuntu-24.04"],
                                   steps=[dict(name=step, conclusion="success") for step in steps])
+            if key in rc.FILES or key == "style":
+                self.jobs[key].update(runner_id=22, runner_name="container-compose-release-StevesM5Pro",
+                                      labels=["self-hosted", "macOS", "ARM64", "compose-mbp"])
         self.jobs["enhanced"]["steps"].append(dict(name=rc.LINK, conclusion="success"))
         self.artifacts = [dict(name=f"tested-{TREE}-{TESTED}", expired=False, workflow_run=dict(id=42))]
         self.data = {}
@@ -229,6 +233,18 @@ class ReuseTests(unittest.TestCase):
                                  base=BASE, is_pr=True)
         self.assertEqual(set(selected), {"stock", "release"})
 
+    def test_enhanced_lock_updates_only_retain_stock(self):
+        locks = {b"Package.resolved", b"Tools/static-sdk/sdk.lock.json"}
+        for lock in locks:
+            self.assertEqual(rc.controller_checks({lock}), {"stock"})
+        self.assertEqual(rc.controller_checks(locks), {"stock"})
+        changes = locks | {b"Tools/ci/reuse_checks.py", b"Tools/ci/test_reuse_checks.py", b"docs/guides/BUILD.md"}
+        self.assertEqual(rc.controller_checks(changes), {"stock"})
+        for path in (b"Package.stock.resolved", b"Package.swift", b"Tools/compose-normalizer/go.mod",
+                     b".github/workflows/ci.yml", b"Makefile", b"Sources/main.swift", b"unknown"):
+            with self.subTest(path=path):
+                self.assertFalse(rc.controller_checks(changes | {path}))
+
     def test_unrecognised_runtime_inputs_invalidate_both_profiles(self):
         for path in ("Sources/a.swift", "Package.stock.resolved", "Tools/release/stack-refs.json",
                      ".github/workflows/ci.yml", "Makefile", "new-driver", "Tests/t.swift"):
@@ -253,6 +269,59 @@ class ReuseTests(unittest.TestCase):
             rc.confirm_release({b".github/workflows/ci.yml"}, selected)
             self.assertEqual(selected, {"stock": 42})
 
+    @patch.dict(rc.os.environ, GITHUB_ACTOR=rc.OWNER, GITHUB_TRIGGERING_ACTOR=rc.OWNER)
+    def test_owner_review_of_bot_tip_reuses_only_verified_linux_jobs(self):
+        bot = dict(login="dependabot[bot]", id=49699333)
+        branch = "dependabot/github_actions/group"
+        pr = dict(number=7, user=bot, head=dict(sha=MERGED, ref=branch, repo=dict(full_name=rc.REPO)),
+                  base=dict(sha=BASE, ref="main"))
+        payload = dict(action="synchronize", before=HEAD, after=MERGED, pull_request=pr,
+                       sender=dict(login=rc.OWNER))
+        self.run_info.update(actor=bot, triggering_actor=bot, head_branch=branch, conclusion="failure",
+                             pull_requests=[dict(number=7, base=dict(sha=BASE))])
+
+        def review(paths=b""):
+            with patch.object(rc, "api", self.api), patch.object(rc.subprocess, "check_output",
+                    side_effect=[HEAD, paths, TREE]):
+                return rc.prior_pr(payload, [BASE, MERGED], self.folder)
+
+        self.assertEqual(set(review()), {"source", "ci", "release"})
+        self.assertFalse(review(b"Sources/a.swift"))
+        with patch.object(rc.subprocess, "run") as check:
+            self.assertEqual(set(review(b"Tools/ci/reuse_checks.py")), {"ci", "release"})
+            self.assertTrue(check.called)
+        self.jobs["ci"]["conclusion"] = "failure"
+        self.assertEqual(set(review()), {"source", "release"})
+        for target, field, bad in ((payload, "sender", bot), (pr, "user", dict(bot, id=0)),
+                                   (pr["head"], "ref", "other"), (self.run_info, "triggering_actor", dict(login="other")),
+                                   (self.run_info["pull_requests"][0]["base"], "sha", MERGED),
+                                   (self.commit["tree"], "sha", MERGED)):
+            with self.subTest(field=field), patch.dict(target, {field: bad}):
+                self.assertFalse(review())
+        with patch.dict(rc.os.environ, GITHUB_TRIGGERING_ACTOR="other"):
+            self.assertFalse(review())
+        self.assertFalse(self.select())
+
+    def test_merged_source_requires_confirmation(self):
+        self.jobs["source"]["conclusion"] = "skipped"
+        for name in ("Verify successful checks for the tested tree", "Confirm verified source checks"):
+            self.assertNotIn("source", self.select())
+            self.jobs["receipt"]["steps"].append(dict(name=name, conclusion="success"))
+        self.assertIn("source", self.select())
+        self.jobs["source"]["conclusion"] = "failure"
+        self.assertNotIn("source", self.select())
+
+    def test_dependabot_admission_is_bound_to_owner_push(self):
+        for workflow in ("ci", "guest-producer", "quality"):
+            text = (Path(__file__).resolve().parents[2] / f".github/workflows/{workflow}.yml").read_text()
+            guard = " ".join(text.split("github.repository == ", 1)[1].split("steps:", 1)[0].split())
+            for condition in ("github.actor == 'stephenlclarke' && github.triggering_actor == 'stephenlclarke'",
+                              "github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository",
+                              "github.event.pull_request.user.id == 49699333 && github.event.pull_request.user.login == 'dependabot[bot]'",
+                              "startsWith(github.head_ref, 'dependabot/') && github.event.action == 'synchronize' && "
+                              "github.event.sender.id == 22142777 && github.event.after == github.event.pull_request.head.sha"):
+                self.assertIn(condition, guard)
+
     def test_direct_pr_update_retains_only_independent_successes(self):
         pr = dict(number=1, head=dict(sha=MERGED, ref="topic", repo=dict(full_name=rc.REPO)),
                   base=dict(sha=BASE, ref="main"))
@@ -272,7 +341,7 @@ class ReuseTests(unittest.TestCase):
             CI.index("      - name: Record the precise checkout used for validation"):]
         path = b".github/workflows/ci.yml\0"
         self.assertEqual(set(check(path, previous.encode(), CI.encode())), {"enhanced", "release"})
-        self.assertFalse(check(path, previous.encode(), CI.replace("xcode-27", "other").encode()))
+        self.assertFalse(check(path, previous.encode(), CI.replace("compose-mbp", "other").encode()))
         self.jobs["release"]["conclusion"] = "failure"
         self.assertNotIn("release", check(action))
         self.commit["parents"].reverse()
@@ -290,7 +359,6 @@ class ReuseTests(unittest.TestCase):
         self.run_info.update(head_branch="topic", pull_requests=[dict(number=1)],
                              path=".github/workflows/quality.yml")
         job = self.jobs["style"]
-        job["labels"] = ["macos-26"]
 
         def check(path):
             with patch.object(rc, "api", self.api), patch.object(rc.subprocess, "check_output",
@@ -334,6 +402,67 @@ class ReuseTests(unittest.TestCase):
         self.artifacts.pop(0)
         self.assertEqual(self.select(), {})
 
+    @patch.dict(rc.os.environ, GITHUB_RUN_ID="43")
+    def test_reopened_checks_need_the_same_pr_and_merge_parents(self):
+        self.run_info.update(head_branch="topic", pull_requests=[dict(number=5)])
+        pr = dict(number=5, head=dict(sha=HEAD, ref="topic", repo=dict(full_name=rc.REPO)),
+                  base=dict(sha=BASE, ref="main"))
+        def recover():
+            with patch.object(rc, "api", self.api):
+                return rc.same_pr_run({"pull_request": pr}, "ci", TREE, [BASE, HEAD],
+                                      self.folder, {"stock", "enhanced"})
+        self.assertEqual(recover(), {"stock": 42, "enhanced": 42})
+        self.jobs["enhanced"]["conclusion"] = "failure"
+        self.assertEqual(recover(), {"stock": 42})
+        self.commit["parents"].reverse()
+        self.assertFalse(recover())
+        self.commit["parents"].reverse()
+        pr["number"] = 6
+        self.assertFalse(recover())
+        pr["number"] = 5
+        self.run_info["id"] = 43
+        self.assertFalse(recover())
+
+    def test_guest_needs_identical_linux_inputs_and_both_live_artifacts(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/guest-producer.yml").read_text()
+        source = workflow.split("            SOURCE=", 1)[1].splitlines()[0]
+        self.run_info["path"] = ".github/workflows/guest-producer.yml"
+        linux = dict(self.jobs["source"], name="Build and test guest on Linux",
+                     steps=[dict(name="Build and test exact source", conclusion="success")])
+        assets = [dict(name=name, expired=False, workflow_run=dict(id=42, head_sha=HEAD),
+                       digest="sha256:" + "a" * 64, size_in_bytes=10)
+                  for name in ("guest-linux-coverage", "guest-rootfs")]
+
+        def recover(old):
+            def content(s):
+                return {"content": base64.b64encode(s.encode())}
+            responses = [content(workflow), {"workflow_runs": [self.run_info]}, {"jobs": [linux]},
+                         content(old), {"artifacts": assets}]
+            with patch.object(rc, "api", side_effect=responses):
+                return rc.guest_linux_run(MERGED, source, 43)
+        self.assertEqual(recover(workflow), 42)
+        legacy = workflow.replace("3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+                                  "8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6")
+        self.assertEqual(recover(legacy), 42)
+        self.assertIsNone(recover(workflow.replace("actions/checkout@", "other/checkout@")))
+        self.assertIsNone(recover(workflow.replace("make -C vminitd", "other")))
+        self.assertIsNone(recover(workflow.replace("swift:", "changed:")))
+        assets[0]["expired"] = True
+        self.assertIsNone(recover(workflow))
+        assets[0]["expired"] = False
+        linux["conclusion"] = "failure"
+        self.assertIsNone(recover(workflow))
+
+    def test_mbp_identity_and_guard_are_mandatory_for_every_mac_check(self):
+        for key in ("style", "stock", "enhanced"):
+            job = self.jobs[key]
+            self.assertTrue(rc.passed([job], self.run_info, key))
+            for update in (dict(runner_name="GitHub Actions 1"), dict(runner_id=23),
+                           dict(labels=["self-hosted", "macOS", "ARM64"]),
+                           dict(labels=["xcode-27"]), dict(steps=job["steps"][1:])):
+                self.assertFalse(rc.passed([dict(job, **update)], self.run_info, key))
+        self.assertFalse(rc.expected_runner(self.jobs["stock"], "source"))
+
     def test_old_or_incomplete_job_is_rejected(self):
         for change in (dict(status="queued"), dict(conclusion="cancelled"), dict(run_id=43),
                        dict(head_sha=BASE), dict(steps=[]), dict(labels=["self-hosted"]),
@@ -376,7 +505,7 @@ class ReuseTests(unittest.TestCase):
         paths = {b".github/workflows/ci.yml", b"Tools/coverage/validate_runtime_report.py"}
         with patch.object(rc.subprocess, "check_output", side_effect=[CI.encode(), CI.encode()]):
             self.assertEqual(rc.correction_inputs(paths, "ci", HEAD, MERGED), {"stock", "link"})
-        with patch.object(rc.subprocess, "check_output", side_effect=[CI.encode(), CI.replace("xcode-27", "new").encode()]):
+        with patch.object(rc.subprocess, "check_output", side_effect=[CI.encode(), CI.replace("compose-mbp", "new").encode()]):
             self.assertFalse(rc.correction_inputs(paths, "ci", HEAD, MERGED))
 
     def test_coverage_exporter_change_does_not_invalidate_independent_jobs(self):

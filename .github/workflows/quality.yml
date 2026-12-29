@@ -59,6 +59,19 @@ jobs:
     name: Detect Relevant Changes
     runs-on: ubuntu-24.04
     outputs:
+      mac_allowed: >-
+        ${{ github.repository == 'stephenlclarke/container-compose' &&
+            github.actor == 'stephenlclarke' && github.triggering_actor == 'stephenlclarke' &&
+            ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              (github.event.pull_request.user.login == 'stephenlclarke' ||
+               (github.event.pull_request.user.id == 49699333 &&
+                github.event.pull_request.user.login == 'dependabot[bot]' &&
+                startsWith(github.head_ref, 'dependabot/') &&
+                github.event.action == 'synchronize' && github.event.sender.id == 22142777 &&
+                github.event.after == github.event.pull_request.head.sha))) ||
+             (github.ref == 'refs/heads/main' && github.ref_protected) ||
+             (github.event_name == 'push' && github.ref_type == 'tag')) }}
       style: ${{ steps.previous.outputs.style }}
       swift: ${{ steps.filter.outputs.swift }}
       all: ${{ steps.filter.outputs.all }}
@@ -76,7 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$BASE_SHA" ]] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null ||
-             ! git diff --quiet "$BASE_SHA" "$GITHUB_SHA" -- .swiftformat .swiftlint.yml Tools/ci/swift-style.py; then
+             ! git diff --quiet "$BASE_SHA" "$GITHUB_SHA" -- .swiftformat .swiftlint.yml Tools/ci/swift-style.py .github/workflows/quality.yml; then
             echo 'all=true' >> "$GITHUB_OUTPUT"
             echo 'swift=true' >> "$GITHUB_OUTPUT"
           elif ! git diff --quiet --diff-filter=ACMR "$BASE_SHA" "$GITHUB_SHA" -- Package.swift 'Sources/*.swift' 'Tests/*.swift'; then
@@ -105,16 +118,39 @@ jobs:
           overwrite: true
           retention-days: 30
 
+  mac-admission:
+    name: Explain blocked Mac checks
+    needs: changes
+    if: >-
+      needs.changes.outputs.mac_allowed != 'true' &&
+      needs.changes.outputs.swift == 'true' && needs.changes.outputs.style != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo '::error::Mac tests require owner review. Push the reviewed Dependabot revision or use an owner branch. See docs/guides/BUILD.md.'
+          exit 1
+
   swift-style:
     name: SwiftLint/SwiftFormat
     needs: changes
-    if: needs.changes.outputs.swift == 'true' && needs.changes.outputs.style != 'true'
-    runs-on: macos-26
+    if: >-
+      needs.changes.outputs.mac_allowed == 'true' &&
+      needs.changes.outputs.swift == 'true' && needs.changes.outputs.style != 'true'
+    runs-on: [self-hosted, macOS, ARM64, compose-mbp]
     timeout-minutes: 30
     steps:
+      - name: Require the dedicated Compose MBP
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == self-hosted && "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]
+          [[ "$RUNNER_NAME" == container-compose-release-StevesM5Pro ]]
+
       - name: Checkout container-compose
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          path: compose-style
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Run deterministic Swift style checks
@@ -122,4 +158,7 @@ jobs:
           SWIFT_STYLE_ALL: ${{ needs.changes.outputs.all == 'true' && '1' || '0' }}
           SWIFT_STYLE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           SWIFT_STYLE_HEAD: ${{ github.sha }}
-        run: make swift-style-check
+        working-directory: compose-style
+        run: |
+          export SWIFT_STYLE_CACHE_ROOT="$HOME/Library/Caches/container-compose/ci/style"
+          make swift-style-check

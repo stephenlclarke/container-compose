@@ -198,6 +198,9 @@ def same_package(compare: dict[str, Any], previous: str, head: str) -> bool:
         return False
     allowed = {
         ".github/actions/verified-checks/action.yml", ".github/actions/verified-checks/verify.py",
+        ".github/workflows/ci.yml", ".github/workflows/guest-producer.yml",
+        ".github/workflows/docs.yml", ".github/workflows/codeql.yml",
+        "Tools/ci/test_release_stage_git_history.py", "Tools/parity/check-compose-build-external-secret.sh",
         ".github/workflows/quality.yml", ".github/workflows/container-runtime-admission.yml",
         ".github/workflows/prebuilt-binaries.yml", "Tools/ci/reuse_checks.py",
         "Tools/ci/test_family_checks.py", "Tools/ci/test_reuse_checks.py",
@@ -248,8 +251,13 @@ def reusable_current(repository: str, head: str) -> str:
         before, after = (github(f"{prefix}/contents/{workflow}?ref={rev}", raw=True)
                          for rev in (previous, head))
         boundary = "\n  release-preflight:\n"
+        # The download step transfers already sealed packages. The producer,
+        # checksums, attestations and every other consumer step must match.
+        transport = "\n      - name: Download only this run's sealed packages\n        uses: actions/download-artifact@"
+        updated = before.replace(transport + "37930b1c2abaa49bbe596cd826c3c89aef350131 # v7\n",
+                                transport + "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n")
         if (before.count(boundary) != 1 or after.count(boundary) != 1
-                or before.partition(boundary)[2] != after.partition(boundary)[2]):
+                or after.partition(boundary)[2] not in (before.partition(boundary)[2], updated.partition(boundary)[2])):
             return ""
     tag = f"current-{previous}"
     ref = github(f"{prefix}/git/ref/tags/{tag}")["object"]

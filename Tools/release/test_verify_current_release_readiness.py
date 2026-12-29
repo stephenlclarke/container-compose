@@ -108,6 +108,12 @@ class VerifyCurrentReleaseReadinessTests(unittest.TestCase):
         for after, expected in ((before.replace("resolver", "check"), self.tag), (before + " changed", "")):
             with patch.object(self.module, "github", side_effect=responses[:3] + [before, after] + responses[3:]):
                 self.assertEqual(self.module.reusable_current(self.repository, head), expected)
+        step = "\n      - name: Download only this run's sealed packages\n        uses: actions/download-artifact@"
+        old = before + step + "37930b1c2abaa49bbe596cd826c3c89aef350131 # v7\n"
+        new = before + step + "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+        for after, expected in ((new, self.tag), (new + "changed", ""), (new.replace("9000", "abcd"), "")):
+            with patch.object(self.module, "github", side_effect=responses[:3] + [old, after] + responses[3:]):
+                self.assertEqual(self.module.reusable_current(self.repository, head), expected)
         compare["files"].pop()
         payload["runs"]["workflow_runs"][0]["conclusion"] = "failure"
         with patch.object(self.module, "github", side_effect=responses), self.assertRaises(self.module.ReadinessError):
@@ -116,6 +122,11 @@ class VerifyCurrentReleaseReadinessTests(unittest.TestCase):
                        dict(files=[]), dict(commits=[dict(sha=self.sha)]),
                        dict(files=[dict(filename="Tools/ci/reuse_checks.py", status="renamed")])):
             self.assertFalse(self.module.same_package(dict(compare, **change), self.sha, head))
+        for path in (".github/workflows/ci.yml", ".github/workflows/guest-producer.yml",
+                     ".github/workflows/codeql.yml", ".github/workflows/docs.yml",
+                     "Tools/ci/test_release_stage_git_history.py"):
+            item = dict(filename=path, status="modified")
+            self.assertTrue(self.module.same_package(dict(compare, files=[item]), self.sha, head))
         for path in ("Sources/A.swift", "Package.resolved", "Tools/release/stack-refs.json",
                      "Tools/release/package.sh", "Makefile", "unknown"):
             item = dict(filename=path, status="modified")
