@@ -601,12 +601,22 @@ exec "$@"
             f'compose/resources/volume-initializer/{amd64}"',
             makefile,
         )
-        self.assertIn(
-            f"grep -Fx 'compose/resources/volume-initializer/{arm64}'", makefile
-        )
-        self.assertIn(
-            f"grep -Fx 'compose/resources/volume-initializer/{amd64}'", makefile
-        )
+        # Exercise the Make recipe against valid, incomplete and duplicate inventories.
+        recipe = makefile.split("package-built:\n", 1)[1].split("coverage-tools-syntax:", 1)[0]
+        self.assertEqual(recipe.count('tar -tzf "$(PLUGIN_ARCHIVE)"'), 1)
+        program = recipe.split(" | awk '", 1)[1].split("'", 1)[0].replace("$$", "$")
+        members = ["compose/resources/container-compose-icon.png",
+                   *(f"compose/resources/volume-initializer/{name}" for name in (arm64, amd64))]
+
+        def accepted(entries):
+            result = subprocess.run(["awk", program], input="\n".join(entries) + "\n", text=True)
+            return result.returncode == 0
+
+        self.assertTrue(accepted(["compose/bin/compose", *members]))
+        for member in members:
+            with self.subTest(member=member):
+                self.assertFalse(accepted([entry for entry in members if entry != member]))
+                self.assertFalse(accepted([*members, member]))
 
     def test_compose_build_uses_identity_preserving_manifest_overrides(self) -> None:
         makefile = MAKEFILE.read_text(encoding="utf-8")

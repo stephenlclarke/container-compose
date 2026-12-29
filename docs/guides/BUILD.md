@@ -962,6 +962,18 @@ To deliberately update either pinned Docker reference, change both the Makefile 
 
 ## Package Archive
 
+Current publication has three phases. If the existing Current package and tap still match and only independent tooling changed, the resolver keeps the existing release.
+
+1. **Compile** on the protected MBP. The runner checks the original immutable Current archive against the Homebrew checksum, the hosted attestation and the Developer ID signatures. It reuses individual binaries whose input keys and digests match. A changed signing certificate invalidates Mac binaries. A missing or invalid archive triggers a source build. Container verification runs alongside component selection and compilation. Both must pass.
+2. **Package** the selected binaries with the current configuration, icon and metadata. Each entry in the components map in build-info.json records its input key, original source commit and final SHA-256. Only new Mac binaries need signing. Validate the completed archive before upload.
+3. **Publish** the sealed package and its checksum after the hosted attestation. A retry can recover the verified package from the same run. Stable promotion preserves the signed binaries and their component records.
+
+Swift inputs include Sources, the package manifests, compiler and SDK lock, dependency pins and SDK consumer. The protected release scratch directory under ~/Library/Caches/container-compose/release survives checkout cleaning. Keep it separate from PR and local builds. Bump the Swift recipe version when compilation options change. Only the exact reviewed #1305 archive can supply a pre-receipt Swift executable.
+
+The release log shows which components were reused and why others were rebuilt. It records elapsed and CPU time for selection, each target and signing. CPU time includes child processes and excludes the parallel Container job. The runner samples macOS power mode and thermal pressure before and after compilation. Missing readings appear as unknown and do not block a release.
+
+Each Go key includes the target, Go toolchain, build flags, module locks and files selected by Go for that target. Release builds use -trimpath and -buildvcs=false. The package records source revisions independently of Git timestamps and working tree state. Generated Linux helpers are ignored by Git.
+
 The matched host runtime comes from the Container fork's signed `container-homebrew-main-release-arm64.tar.gz` archive. Record the producer tag and archive SHA-256 under `components.container.runtimeRelease` (`tag`, `sha256`) in `Tools/release/stack-refs.json`. Both packaging lanes require a published branch prerelease whose tag points to the full pinned commit. Before download, they compare the Containerization and Engine API forks and revisions in that commit's `Package.resolved` with Compose's lock. The Containerization revision must also match the stack lock. The lanes verify the reviewed bytes and the hosted producer attestation against the Container commit. The Mac uses a digest-checked cache and verifies the producer attestation and Developer ID signatures.
 
 The Container fork owns the only published copy of the host archive. Keep its immutable release available for as long as a Compose release references it. Current and stable publish `stack-refs.json` with the Compose plug-in and link to the Container download in the release notes. The Homebrew Container formula uses the producer URL and SHA-256 with the explicit Compose stack version. This lets several Compose releases use the same signed host without uploading it again.

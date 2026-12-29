@@ -280,6 +280,19 @@ class ReuseTests(unittest.TestCase):
                 self.assertFalse(rc.controller_checks(paths | {changed}))
                 self.assertFalse(rc.correction_inputs(paths | {changed}, "ci", HEAD, MERGED))
 
+    def test_component_packaging_keeps_only_independent_stock_results(self):
+        files = {b"Makefile", b".gitignore", b"Tools/release/release_components.py",
+                 b".github/workflows/prebuilt-binaries.yml", b"Tools/release/test_release_components.py"}
+        correction = {b"Tools/build/test_stack_make.py", b"Tools/release/release_components.py",
+                      b"Tools/release/test_release_components.py", b"docs/guides/BUILD.md",
+                      b"Tools/ci/test_reuse_checks.py", b"Tools/ci/reuse_checks.py"}
+        self.assertEqual(rc.controller_checks(files | correction), {"stock"})
+        self.assertEqual(rc.correction_inputs(correction, "ci", HEAD, MERGED), {"stock", "enhanced", "link"})
+        for path in (b"Package.stock.resolved", b"Sources/App.swift", b"Tools/compose-normalizer/main.go",
+                     b".github/workflows/ci.yml", b"unknown"):
+            self.assertFalse(rc.controller_checks(files | {path}))
+            self.assertFalse(rc.correction_inputs(correction | {path}, "ci", HEAD, MERGED))
+
     def test_enhanced_lock_updates_only_retain_stock(self):
         locks = {b"Package.resolved", b"Tools/static-sdk/sdk.lock.json"}
         for lock in locks:

@@ -1524,26 +1524,6 @@ jobs:
             printf 'DEVELOPER_ID_KEYCHAIN=%s\n' "${DEVELOPER_ID_KEYCHAIN}"
           } >> "${GITHUB_ENV}"
 
-      - name: Fetch matched runtime package
-        id: runtime-package
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FORMULA_VERSION: ${{ steps.lane.outputs.formula_version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          runtime_asset="container-homebrew-main-release-arm64.tar.gz"
-          runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"
-          CONTAINER_ARCHIVE_CACHE="$HOME/Library/Caches/container-compose/runtime" \
-          bash release-tools/Tools/release/fetch-container-runtime-release.sh \
-            container-compose/Tools/release/stack-refs.json "$runtime_local_asset" container-compose/Package.resolved
-          tar -tzf "$runtime_local_asset" | grep -Fx './bin/container' >/dev/null
-          {
-            printf 'asset=%s\n' "$runtime_asset"
-            printf 'version=%s\n' "$FORMULA_VERSION"
-            printf 'local_asset=%s\n' "$runtime_local_asset"
-          } >> "$GITHUB_OUTPUT"
-
       # The signed runtime and guest use the same revisions as the SDK lock.
       # Sibling checkouts verify provenance and never override the SDK.
       - name: Set up Go
@@ -1553,10 +1533,46 @@ jobs:
           go-version-file: container-compose/Tools/compose-normalizer/go.mod
           cache: false
 
+      - name: Compile missing components and verify the matched runtime
+        id: runtime-package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORMULA_VERSION: ${{ steps.lane.outputs.formula_version }}
+          COMPILE: ${{ steps.recovered-package.outputs.reused != 'true' && needs.resolve-publish-context.outputs.ref_type == 'branch' }}
+          CONTAINER_COMPOSE_COMMIT: ${{ needs.resolve-publish-context.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime_asset="container-homebrew-main-release-arm64.tar.gz"
+          runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"
+          (
+            CONTAINER_ARCHIVE_CACHE="$HOME/Library/Caches/container-compose/runtime" \
+            bash release-tools/Tools/release/fetch-container-runtime-release.sh \
+              container-compose/Tools/release/stack-refs.json "$runtime_local_asset" container-compose/Package.resolved
+            tar -tzf "$runtime_local_asset" | grep -Fx './bin/container' >/dev/null
+            container-compose/Tools/release/verify-developer-id-archive.sh "$runtime_local_asset"
+          ) &
+          runtime_pid=$!
+          status=0
+          if [[ "$COMPILE" == true ]]; then
+            (cd container-compose && python3 -I Tools/release/release_components.py compile \
+              "$RUNNER_TEMP/release-components") || status=1
+          fi
+          wait "$runtime_pid" || status=1
+          if (( status != 0 )); then
+            echo 'Component compilation or runtime verification failed' >&2
+            exit 1
+          fi
+          {
+            printf 'asset=%s\n' "$runtime_asset"
+            printf 'version=%s\n' "$FORMULA_VERSION"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build release package
         if: steps.recovered-package.outputs.reused != 'true' && needs.resolve-publish-context.outputs.ref_type == 'branch'
         run: |
-          make package-release COMPOSE_SDK=published \
+          make package-built PACKAGE_BUILD_CONFIGURATION=release COMPOSE_SDK=published \
+            RELEASE_COMPONENTS="$RUNNER_TEMP/release-components" \
             PLUGIN_ARCHIVE="${RUNNER_TEMP}/${{ steps.lane.outputs.asset }}" \
             CODESIGN_OPTS="--force --keychain ${DEVELOPER_ID_KEYCHAIN} --sign ${DEVELOPER_ID_APPLICATION_IDENTITY} --timestamp --options runtime"
         working-directory: container-compose
@@ -1600,8 +1616,6 @@ jobs:
           set -euo pipefail
           Tools/release/verify-developer-id-archive.sh \
             "${RUNNER_TEMP}/${{ steps.lane.outputs.asset }}"
-          Tools/release/verify-developer-id-archive.sh \
-            "${{ steps.runtime-package.outputs.local_asset }}"
 
       - name: Remove Developer ID signing keychain
         if: always() && needs.resolve-publish-context.outputs.ref_type == 'branch'

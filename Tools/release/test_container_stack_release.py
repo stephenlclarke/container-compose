@@ -1981,10 +1981,18 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
         writer = "Tools/release/write-sha256-sidecar.py"
 
         self.assertIn(f'$(PYTHON) {writer} "$(PLUGIN_ARCHIVE)"', makefile)
-        package_step = workflow.split("- name: Fetch matched runtime package", 1)[1].split(
+        package_step = workflow.split("- name: Compile missing components and verify the matched runtime", 1)[1].split(
             "\n      - name:", 1
         )[0]
         self.assertIn("fetch-container-runtime-release.sh", package_step)
+        self.assertIn('verify-developer-id-archive.sh "$runtime_local_asset"', package_step)
+        self.assertIn('runtime_pid=$!', package_step)
+        self.assertLess(package_step.index("runtime_pid=$!"), package_step.index("release_components.py compile"))
+        self.assertLess(package_step.index("release_components.py compile"), package_step.index('wait "$runtime_pid"'))
+        self.assertIn('wait "$runtime_pid" || status=1', package_step)
+        self.assertIn('if (( status != 0 )); then', package_step)
+        self.assertIn('make package-built PACKAGE_BUILD_CONFIGURATION=release', workflow)
+        self.assertNotIn('make package-release COMPOSE_SDK=published', workflow)
         self.assertNotIn(writer, package_step)
         self.assertNotIn("Upload matched runtime", workflow)
         self.assertNotIn("Attest matched runtime", workflow)
@@ -2637,7 +2645,7 @@ github_cli() {{
         self.assertIn("Require the hosted release authority", repair)
         self.assertIn("candidate-bound Stable Release Authority", repair)
         self.assertIn("render-homebrew-stack-formulae.sh", repair)
-        self.assertNotIn("Fetch matched runtime package", repair)
+        self.assertNotIn("Compile missing components and verify the matched runtime", repair)
         self.assertNotIn("Publish GitHub release", repair)
         self.assertNotIn("Attest release package", repair)
 
@@ -4849,10 +4857,10 @@ formula_digest="sha256:${DIGEST}"
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         certificate_step = workflow[
             workflow.index("- name: Install Developer ID application certificate") :
-            workflow.index("- name: Fetch matched runtime package")
+            workflow.index("- name: Compile missing components and verify the matched runtime")
         ]
         signing_steps = workflow[
-            workflow.index("- name: Fetch matched runtime package") :
+            workflow.index("- name: Compile missing components and verify the matched runtime") :
             workflow.index("- name: Attest release package")
         ]
 
