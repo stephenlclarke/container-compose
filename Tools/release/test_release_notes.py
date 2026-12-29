@@ -277,8 +277,7 @@ class ReleaseNotesTests(unittest.TestCase):
             lock = repo / "Tools/release/stack-refs.json"
             lock.parent.mkdir(parents=True, exist_ok=True)
             lock.write_bytes(Path(__file__).with_name("stack-refs.json").read_bytes())
-            self.git(repo, "add", str(lock))
-            self.git(repo, "commit", "-m", "test: pin guest")
+            self.commit(repo, "test: pin guest")
             head = self.git(repo, "rev-parse", "HEAD")
 
             notes = module.render_release_notes(
