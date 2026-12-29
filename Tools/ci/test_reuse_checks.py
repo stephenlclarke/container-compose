@@ -257,6 +257,59 @@ class ReuseTests(unittest.TestCase):
             rc.confirm_release({b".github/workflows/ci.yml"}, selected)
             self.assertEqual(selected, {"stock": 42})
 
+    @patch.dict(rc.os.environ, GITHUB_ACTOR=rc.OWNER, GITHUB_TRIGGERING_ACTOR=rc.OWNER)
+    def test_owner_review_of_bot_tip_reuses_only_verified_linux_jobs(self):
+        bot = dict(login="dependabot[bot]", id=49699333)
+        branch = "dependabot/github_actions/group"
+        pr = dict(number=7, user=bot, head=dict(sha=MERGED, ref=branch, repo=dict(full_name=rc.REPO)),
+                  base=dict(sha=BASE, ref="main"))
+        payload = dict(action="synchronize", before=HEAD, after=MERGED, pull_request=pr,
+                       sender=dict(login=rc.OWNER))
+        self.run_info.update(actor=bot, triggering_actor=bot, head_branch=branch, conclusion="failure",
+                             pull_requests=[dict(number=7, base=dict(sha=BASE))])
+
+        def review(paths=b""):
+            with patch.object(rc, "api", self.api), patch.object(rc.subprocess, "check_output",
+                    side_effect=[HEAD, paths, TREE]):
+                return rc.prior_pr(payload, [BASE, MERGED], self.folder)
+
+        self.assertEqual(set(review()), {"source", "ci", "release"})
+        self.assertFalse(review(b"Sources/a.swift"))
+        with patch.object(rc.subprocess, "run") as check:
+            self.assertEqual(set(review(b"Tools/ci/reuse_checks.py")), {"ci", "release"})
+            self.assertTrue(check.called)
+        self.jobs["ci"]["conclusion"] = "failure"
+        self.assertEqual(set(review()), {"source", "release"})
+        for target, field, bad in ((payload, "sender", bot), (pr, "user", dict(bot, id=0)),
+                                   (pr["head"], "ref", "other"), (self.run_info, "triggering_actor", dict(login="other")),
+                                   (self.run_info["pull_requests"][0]["base"], "sha", MERGED),
+                                   (self.commit["tree"], "sha", MERGED)):
+            with self.subTest(field=field), patch.dict(target, {field: bad}):
+                self.assertFalse(review())
+        with patch.dict(rc.os.environ, GITHUB_TRIGGERING_ACTOR="other"):
+            self.assertFalse(review())
+        self.assertFalse(self.select())
+
+    def test_merged_source_requires_confirmation(self):
+        self.jobs["source"]["conclusion"] = "skipped"
+        for name in ("Verify successful checks for the tested tree", "Confirm verified source checks"):
+            self.assertNotIn("source", self.select())
+            self.jobs["receipt"]["steps"].append(dict(name=name, conclusion="success"))
+        self.assertIn("source", self.select())
+        self.jobs["source"]["conclusion"] = "failure"
+        self.assertNotIn("source", self.select())
+
+    def test_dependabot_admission_is_bound_to_owner_push(self):
+        for workflow in ("ci", "guest-producer", "quality"):
+            text = (Path(__file__).resolve().parents[2] / f".github/workflows/{workflow}.yml").read_text()
+            guard = " ".join(text.split("github.repository == ", 1)[1].split("steps:", 1)[0].split())
+            for condition in ("github.actor == 'stephenlclarke' && github.triggering_actor == 'stephenlclarke'",
+                              "github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository",
+                              "github.event.pull_request.user.id == 49699333 && github.event.pull_request.user.login == 'dependabot[bot]'",
+                              "startsWith(github.head_ref, 'dependabot/') && github.event.action == 'synchronize' && "
+                              "github.event.sender.id == 22142777 && github.event.after == github.event.pull_request.head.sha"):
+                self.assertIn(condition, guard)
+
     def test_direct_pr_update_retains_only_independent_successes(self):
         pr = dict(number=1, head=dict(sha=MERGED, ref="topic", repo=dict(full_name=rc.REPO)),
                   base=dict(sha=BASE, ref="main"))
@@ -376,6 +429,10 @@ class ReuseTests(unittest.TestCase):
             with patch.object(rc, "api", side_effect=responses):
                 return rc.guest_linux_run(MERGED, source, 43)
         self.assertEqual(recover(workflow), 42)
+        legacy = workflow.replace("3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+                                  "8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6")
+        self.assertEqual(recover(legacy), 42)
+        self.assertIsNone(recover(workflow.replace("actions/checkout@", "other/checkout@")))
         self.assertIsNone(recover(workflow.replace("make -C vminitd", "other")))
         self.assertIsNone(recover(workflow.replace("swift:", "changed:")))
         assets[0]["expired"] = True
