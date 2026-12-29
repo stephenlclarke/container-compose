@@ -702,6 +702,16 @@ def component_changes(
                 "component repository checkout is required for changed pinned "
                 f"upstream: {comparison.name}"
             )
+        if os.environ.get("RELEASE_FETCH_PIN_HISTORY") == "true":
+            if not all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in (previous_ref, current_ref)):
+                raise ValueError("release history requires full commit IDs")
+            if subprocess.check_output(
+                ["git", "rev-parse", "--is-shallow-repository"], cwd=component_repo
+            ).strip() == b"true":
+                subprocess.run(
+                    ["git", "fetch", "--no-tags", "--unshallow", "origin", previous_ref, current_ref],
+                    cwd=component_repo, check=True,
+                )
         missing_refs = [
             ref
             for ref in (previous_ref, current_ref)

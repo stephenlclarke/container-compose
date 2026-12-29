@@ -66,6 +66,12 @@ jobs:
       github.repository == 'stephenlclarke/container-compose' &&
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      checks: read
+    timeout-minutes: 25
     outputs:
       publish: ${{ steps.keep.outputs.tag && 'false' || steps.publish.outputs.publish }}
       ref_type: ${{ steps.publish.outputs.ref_type }}
@@ -86,6 +92,9 @@ jobs:
           WORKFLOW_RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_PATH: ${{ github.event.workflow_run.path }}
+          RUN_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
         shell: bash
         run: |
           set -euo pipefail
@@ -319,7 +328,21 @@ jobs:
                 <<<"${runtime_validate_conclusions}" >/dev/null; then
                 printf 'Skipping package publish because CI Validate Runtime was intentionally skipped.\n'
               elif [[ "${WORKFLOW_RUN_HEAD_BRANCH}" == "main" ]]; then
-                if wait_for_successful_main_sonarqube_scan "${WORKFLOW_RUN_HEAD_SHA}"; then
+                # Bind both markers to this protected push. The commit pins
+                # the verifier, workflow, lock and both expected SHA-256s.
+                if [[ "$WORKFLOW_RUN_EVENT" == push && "${RUN_PATH:-}" == .github/workflows/ci.yml &&
+                      "${RUN_REPOSITORY:-}" == "$GITHUB_REPOSITORY" && "${RUN_ATTEMPT:-}" =~ ^[1-9][0-9]*$ &&
+                      "$WORKFLOW_RUN_HEAD_SHA" == "$GITHUB_SHA" ]] &&
+                  jq -e --arg sha "$WORKFLOW_RUN_HEAD_SHA" --arg id "$WORKFLOW_RUN_ID" --arg attempt "$RUN_ATTEMPT" '
+                    [.[] | .jobs[] | select(.name == "Validate Runtime")] |
+                    length == 1 and (.[0] |
+                      .head_sha == $sha and (.run_id|tostring) == $id and (.run_attempt|tostring) == $attempt and
+                      .labels == ["ubuntu-24.04"] and .conclusion == "success" and
+                      (["SonarQube scan", "Record successful SonarQube analysis", "Verified pinned guest archive and provenance"] -
+                       [.steps[] | select(.conclusion == "success") | .name] == []))' <<<"$workflow_jobs" >/dev/null; then
+                  echo 'guest_verified=true' >> "$GITHUB_OUTPUT"
+                  scan_authority_available=true
+                elif wait_for_successful_main_sonarqube_scan "${WORKFLOW_RUN_HEAD_SHA}"; then
                   scan_authority_available=true
                 else
                   authority_result=$?
@@ -584,21 +607,19 @@ jobs:
             printf 'repair_tap=%s\n' "${repair_tap}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Read the Current verifier from the trusted main commit
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && steps.publish.outputs.publish == 'true' && steps.publish.outputs.sha == github.sha
+      - name: Checkout exact container-compose source
+        if: steps.publish.outputs.publish == 'true' && steps.publish.outputs.repair_tap != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.sha }}
+          path: container-compose
           persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            Tools/release/verify-current-release-readiness.py
-            Tools/release/runtime_reference.py
-            Tools/release/verify_guest_release.py
+          fetch-depth: 1
+          ref: ${{ steps.publish.outputs.checkout_ref }}
 
       - name: Keep a verified Current package after CI-only changes
         id: keep
         if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && steps.publish.outputs.publish == 'true' && steps.publish.outputs.sha == github.sha
+        working-directory: container-compose
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -607,85 +628,22 @@ jobs:
             echo "tag=$tag" >> "$GITHUB_OUTPUT"
             echo "Kept $tag. Only validation controls changed." >> "$GITHUB_STEP_SUMMARY"
           fi
-
-  release-preflight:
-    name: Fail-Fast Release Configuration
-    needs: resolve-publish-context
-    if: >
-      needs.resolve-publish-context.outputs.publish == 'true' &&
-      needs.resolve-publish-context.outputs.repair_tap != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-      attestations: read
-    steps:
-      - name: Checkout exact container-compose source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          path: container-compose
-          fetch-depth: 1
-          ref: ${{ needs.resolve-publish-context.outputs.checkout_ref }}
+      - name: Select release preflight
+        id: preflight
+        if: steps.publish.outputs.publish == 'true' && steps.publish.outputs.repair_tap != 'true' && steps.keep.outputs.tag == ''
+        run: echo 'required=true' >> "$GITHUB_OUTPUT"
 
       - name: Checkout immutable release control tools
+        if: steps.preflight.outputs.required == 'true' && steps.publish.outputs.sha != github.sha
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: release-tools
+          persist-credentials: false
           fetch-depth: 1
           ref: ${{ github.sha }}
 
-      - name: Verify exact preflight source controls
-        env:
-          PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
-          RELEASE_CONTROL_SHA: ${{ github.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$(git -C container-compose rev-parse HEAD)" == "${PUBLISH_SHA}" ]]
-          [[ "$(git -C release-tools rev-parse HEAD)" == \
-            "${RELEASE_CONTROL_SHA}" ]]
-
-      - name: Verify Current host and published builder pins
-        if: needs.resolve-publish-context.outputs.ref_type == 'branch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        working-directory: container-compose
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Container's release lock fixes the guest and Engine API. The next
-          # two checks require that lock and the exact attested guest tag.
-          for component in container-builder-shim container; do
-            repository="$(jq -er --arg component "${component}" \
-              '.components[$component].repository' Tools/release/stack-refs.json)"
-            pinned_ref="$(jq -er --arg component "${component}" \
-              '.components[$component].ref' Tools/release/stack-refs.json)"
-            if [[ "$component" == container-builder-shim ]]; then
-              lock=Tools/release/stack-refs.json
-              image=$(jq -er '.components["container-builder-shim"].image.tag' "$lock")
-              [[ $repository == stephenlclarke/container-builder-shim ]]
-              [[ $image =~ ^current-([0-9]+)-([a-f0-9]{12})$ && ${BASH_REMATCH[2]} == "${pinned_ref:0:12}" ]]
-              main_ref=$(gh api "repos/$repository/git/ref/tags/builder-$image" --jq '.object.sha')
-              curl -fsSL --retry 3 "https://github.com/$repository/releases/download/builder-$image/container-builder-shim-current-image.json" |
-                jq -e --slurpfile stack "$lock" '
-                  $stack[0].components["container-builder-shim"] as $pin |
-                  .source == {repository:$pin.repository,ref:$pin.ref} and .image == $pin.image'
-            else
-              tag=$(jq -er '.components.container.runtimeRelease.tag' Tools/release/stack-refs.json)
-              [[ "$repository" == stephenlclarke/container && "$tag" =~ ^homebrew-main-[0-9]+-[0-9a-f]{12}$ ]]
-              main_ref="$(gh api "repos/${repository}/git/ref/tags/$tag" --jq '.object.sha')"
-            fi
-            if [[ ! "${pinned_ref}" =~ ^[0-9a-f]{40}$ ||
-                  ! "${main_ref}" =~ ^[0-9a-f]{40}$ ||
-                  "${pinned_ref}" != "${main_ref}" ]]; then
-              printf 'Current stack uses %s %s, but the release reference is %s; update the stack pin before packaging\n' \
-                "${component}" "${pinned_ref:-missing}" "${main_ref:-missing}" >&2
-              exit 1
-            fi
-          done
-
       - name: Require a writable Homebrew promotion token
+        if: steps.preflight.outputs.required == 'true'
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         shell: bash
@@ -700,159 +658,36 @@ jobs:
             exit 1
           fi
 
-      - name: Require the pinned Container runtime release
+      - name: Verify release inputs and Homebrew configuration
+        if: steps.preflight.outputs.required == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        working-directory: container-compose
-        run: |
-          bash ../release-tools/Tools/release/fetch-container-runtime-release.sh \
-            Tools/release/stack-refs.json --check-metadata Package.resolved
-
-      - name: Require exact Current VM-init authority
-        if: needs.resolve-publish-context.outputs.ref_type == 'branch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        working-directory: container-compose
+          LANE: ${{ steps.publish.outputs.ref_type }}
+          CANDIDATE: ${{ steps.publish.outputs.sha }}
+          GUEST_VERIFIED: ${{ steps.publish.outputs.guest_verified }}
         shell: bash
         run: |
           set -euo pipefail
-          containerization_ref="$(
-            jq -er '.components.containerization.ref' \
-              Tools/release/stack-refs.json
-          )"
-          if [[ ! "${containerization_ref}" =~ ^[0-9a-f]{40}$ ]]; then
-            printf 'Current VM-init authority requires an exact Containerization ref: %s\n' \
-              "${containerization_ref:-<unset>}" >&2
-            exit 1
-          fi
-
-          authority_root="${RUNNER_TEMP}/current-vminit-preflight"
-          mkdir -p "${authority_root}"
-          bash ../release-tools/Tools/release/fetch-guest-release.sh Tools/release/stack-refs.json "$authority_root"
-          expected_digest="$(jq -er '.image | split("@")[1]' "$authority_root/guest-runtime.json")"
-
-          public_authority=false
-          for attempt in {1..12}; do
-            anonymous_token=''
-            if anonymous_token="$(
-                curl --fail --silent --show-error \
-                  'https://ghcr.io/token?service=ghcr.io&scope=repository:stephenlclarke/containerization/vminit:pull' \
-                  | jq -er '.token'
-              )" \
-              && curl --fail --silent --show-error --head \
-                --output "$authority_root/registry-headers" \
-                --header "Authorization: Bearer ${anonymous_token}" \
-                --header 'Accept: application/vnd.oci.image.index.v1+json' \
-                "https://ghcr.io/v2/stephenlclarke/containerization/vminit/manifests/${containerization_ref}" \
-              && awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, "", $2); print $2 }' \
-                "$authority_root/registry-headers" | grep -Fx "$expected_digest" >/dev/null; then
-              public_authority=true
-              break
+          mode=--archive
+          if [[ "$CANDIDATE" == "$GITHUB_SHA" ]]; then
+            ln -s container-compose release-tools
+            if [[ "$GUEST_VERIFIED" == true ]]; then
+              mode=--metadata
+              echo "Reusing the pinned guest archive verification from main CI."
             fi
-            (( attempt < 12 )) || break
-            sleep 5
-          done
-          if [[ "${public_authority}" != "true" ]]; then
-            printf 'exact VM-init authority is not anonymously resolvable: %s\n' \
-              "${containerization_ref}" >&2
-            exit 1
           fi
-
-      - name: Resolve the pinned Container formula source
-        id: container-source
-        working-directory: container-compose
-        shell: bash
-        run: |
-          set -euo pipefail
-          ref="$(jq -r '.components.container.ref // ""' Tools/release/stack-refs.json)"
-          repository="$(jq -r '.components.container.repository // ""' Tools/release/stack-refs.json)"
-          if [[ ! "${ref}" =~ ^[0-9a-f]{40}$ ||
-                "${repository}" != "stephenlclarke/container" ]]; then
-            printf 'Pinned Container Homebrew source is invalid: %s at %s\n' \
-              "${repository:-<unset>}" "${ref:-<unset>}" >&2
-            exit 1
-          fi
-          printf 'ref=%s\n' "${ref}" >> "${GITHUB_OUTPUT}"
-
-      - name: Checkout pinned Container formula source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: stephenlclarke/container
-          path: container
-          fetch-depth: 1
-          ref: ${{ steps.container-source.outputs.ref }}
-
-      - name: Check the source of a reused Container SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          lock=container-compose/Tools/static-sdk/sdk.lock.json
-          built="$(jq -r '.layers.container.builtFrom // empty' "$lock")"
-          if [[ -n "$built" ]]; then
-            [[ "$built" =~ ^[0-9a-f]{40}$ ]]
-            [[ "$(git -C container rev-parse HEAD)" == "$(jq -er '.layers.container.target' "$lock")" ]]
-            [[ "$(git -C container rev-parse HEAD:Sources)" == "$(jq -er '.layers.container.sourcesTree' "$lock")" ]]
-            git -C container fetch --no-tags --depth=1 origin "$built"
-            git -C container diff --exit-code "$built" HEAD -- Sources Package.swift Package.resolved LICENSE NOTICE.md
-          fi
-
-      - name: Checkout Homebrew distribution controls
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: stephenlclarke/homebrew-tap
-          path: homebrew-tap
-          fetch-depth: 1
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-
-      - name: Record exact preflight inputs
-        id: preflight-inputs
-        shell: bash
-        run: |
-          set -euo pipefail
-          tap_ref="$(git -C homebrew-tap rev-parse HEAD)"
-          [[ "${tap_ref}" =~ ^[0-9a-f]{40}$ ]]
-          printf 'tap_ref=%s\n' "${tap_ref}" >> "${GITHUB_OUTPUT}"
-
-      - name: Validate Homebrew configuration before builds
-        shell: bash
-        run: |
-          set -euo pipefail
-          preflight_flags=()
-          if [[ "${{ needs.resolve-publish-context.outputs.ref_type }}" == "branch" ]]; then
-            preflight_flags+=(--allow-legacy-current-pair)
-          fi
-          python3 release-tools/Tools/release/homebrew-preflight.py \
-            --tap homebrew-tap \
-            --compose-repository container-compose \
-            --container-repository container \
-            "${preflight_flags[@]}"
-          [[ "$(git -C container-compose rev-parse HEAD)" == \
-            "${{ needs.resolve-publish-context.outputs.sha }}" ]]
-          [[ "$(git -C release-tools rev-parse HEAD)" == "${{ github.sha }}" ]]
-          [[ "$(git -C container rev-parse HEAD)" == \
-            "${{ steps.container-source.outputs.ref }}" ]]
-          [[ "$(git -C homebrew-tap rev-parse HEAD)" == \
-            "${{ steps.preflight-inputs.outputs.tap_ref }}" ]]
-          remote_tap_ref="$(
-            git -C homebrew-tap ls-remote --heads origin refs/heads/main |
-              awk '{ print $1 }' | tail -n 1
-          )"
-          [[ "${remote_tap_ref}" == "${{ steps.preflight-inputs.outputs.tap_ref }}" ]]
-          for repository in container-compose release-tools container homebrew-tap; do
-            [[ -z "$(git -C "${repository}" status --porcelain --untracked-files=no)" ]]
-          done
+          bash release-tools/Tools/release/verify-release-inputs.sh "$LANE" "$CANDIDATE" "$GITHUB_SHA" "$mode"
 
   package:
     name: Package
     needs:
       - resolve-publish-context
-      - release-preflight
     if: >
       always() &&
       !cancelled() &&
       needs.resolve-publish-context.outputs.publish == 'true' &&
       needs.resolve-publish-context.outputs.repair_tap != 'true' &&
-      needs.release-preflight.result == 'success' &&
+      needs.resolve-publish-context.result == 'success' &&
       github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: [self-hosted, macOS, ARM64, compose-mbp]
     permissions:
@@ -1549,8 +1384,7 @@ jobs:
             CONTAINER_ARCHIVE_CACHE="$HOME/Library/Caches/container-compose/runtime" \
             bash release-tools/Tools/release/fetch-container-runtime-release.sh \
               container-compose/Tools/release/stack-refs.json "$runtime_local_asset" container-compose/Package.resolved
-            tar -tzf "$runtime_local_asset" | grep -Fx './bin/container' >/dev/null
-            container-compose/Tools/release/verify-developer-id-archive.sh "$runtime_local_asset"
+            container-compose/Tools/release/verify-developer-id-archive.sh "$runtime_local_asset" --require-container
           ) &
           runtime_pid=$!
           status=0
@@ -1744,31 +1578,34 @@ jobs:
           PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
         run: test "$(git -C container-compose rev-parse HEAD)" = "$PUBLISH_SHA"
 
-      - name: Checkout container-builder-shim dependency
-        if: needs.package.outputs.container_builder_shim_ref != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: stephenlclarke/container-builder-shim
-          path: container-builder-shim
-          fetch-depth: 0
-          ref: ${{ needs.package.outputs.container_builder_shim_ref }}
-
-      - name: Checkout containerization dependency
-        if: needs.package.outputs.containerization_ref != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: stephenlclarke/containerization
-          path: containerization
-          fetch-depth: 0
-          ref: ${{ needs.package.outputs.containerization_ref }}
-
-      - name: Checkout container dependency
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: stephenlclarke/container
-          path: container
-          fetch-depth: 0
-          ref: ${{ needs.package.outputs.container_ref }}
+      - name: Checkout pinned publication dependencies
+        env:
+          BUILDER_REF: ${{ needs.package.outputs.container_builder_shim_ref }}
+          CONTAINERIZATION_REF: ${{ needs.package.outputs.containerization_ref }}
+          CONTAINER_REF: ${{ needs.package.outputs.container_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          fetch_pin() {
+            local name=$1 ref=$2
+            [[ -n "$ref" || "$name" == container ]] || return 0
+            [[ "$ref" =~ ^[a-f0-9]{40}$ ]]
+            git init -q "$name"
+            git -C "$name" remote add origin "https://github.com/stephenlclarke/$name.git"
+            git -C "$name" fetch -q --no-tags --depth=1 origin "$ref"
+            git -C "$name" checkout -q --detach "$ref"
+          }
+          fetch_pin container "$CONTAINER_REF" &
+          host=$!
+          fetch_pin containerization "$CONTAINERIZATION_REF" &
+          guest=$!
+          fetch_pin container-builder-shim "$BUILDER_REF" &
+          builder=$!
+          failed=0
+          for pid in "$host" "$guest" "$builder"; do
+            wait "$pid" || failed=1
+          done
+          exit "$failed"
 
       - name: Verify container-builder-shim dependency ref
         if: needs.package.outputs.container_builder_shim_ref != ''
@@ -1856,7 +1693,7 @@ jobs:
           printf 'publish=%s\n' "${publish}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout immutable release control tools
-        if: steps.current-freshness.outputs.publish == 'true'
+        if: steps.current-freshness.outputs.publish == 'true' && needs.resolve-publish-context.outputs.sha != github.sha
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: release-tools
@@ -1871,6 +1708,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$(git -C container-compose rev-parse HEAD)" == "$RELEASE_CONTROL_SHA" ]]; then
+            ln -s container-compose release-tools
+          fi
           actual="$(git -C release-tools rev-parse HEAD)"
           if [[ "${actual}" != "${RELEASE_CONTROL_SHA}" ]]; then
             printf 'release control checkout mismatch: expected %s, got %s\n' \
@@ -1936,7 +1776,6 @@ jobs:
               "${{ runner.temp }}/${{ needs.package.outputs.authority }}.sha256" \
               >> "${extra_assets}"
           fi
-          git fetch --force --tags origin
           release_highlights_output="${highlights}"
           if [[ "${reused_retained_assets}" == "true" ]]; then
             release_highlights_output="${RUNNER_TEMP}/release-highlights-recomputed.json"
@@ -1981,7 +1820,7 @@ jobs:
             --asset-url "${quality_snapshot_asset_url}" > "${quality_snapshot}"
           printf '%s\n' "${quality_snapshot_svg}" >> "${extra_assets}"
           release_notes_args+=(--quality-snapshot "${quality_snapshot}")
-          python3 ../release-tools/Tools/release/release-notes.py \
+          RELEASE_FETCH_PIN_HISTORY=true python3 ../release-tools/Tools/release/release-notes.py \
             "${release_notes_args[@]}" > "${notes}"
 
           if [[ "${PUBLISH_REF_TYPE}" == "tag" ]]; then
@@ -2084,18 +1923,8 @@ jobs:
           set -euo pipefail
           compose_formula="${{ needs.package.outputs.formula }}"
           container_formula="${{ needs.package.outputs.container_formula }}"
-          if [[ -z "$(git status --porcelain -- "Formula/${compose_formula}" "Formula/${container_formula}")" ]]; then
-            printf 'Homebrew tap formulae already point at the matched %s stack.\n' \
-              "${{ needs.package.outputs.package_lane }}"
-            exit 0
-          fi
-
-          gh auth setup-git
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "Formula/${compose_formula}" "Formula/${container_formula}"
-          git commit -m "chore(homebrew): update ${{ needs.package.outputs.package_lane }} stack ${{ needs.package.outputs.compose_version }}"
-          git push
+          python3 -I ../release-tools/Tools/release/commit-homebrew.py "$compose_formula" "$container_formula" \
+            "chore(homebrew): update ${{ needs.package.outputs.package_lane }} stack ${{ needs.package.outputs.compose_version }}"
 
       - name: Publish Current build release
         if: steps.current-freshness.outputs.publish == 'true' && needs.resolve-publish-context.outputs.ref_type == 'branch'
@@ -2495,17 +2324,8 @@ jobs:
           RELEASE_VERSION: ${{ needs.resolve-publish-context.outputs.ref_name }}
         run: |
           set -euo pipefail
-          if [[ -z "$(git status --porcelain -- Formula/container-compose.rb Formula/container.rb)" ]]; then
-            printf 'Homebrew tap formulae already point at the matched stable stack.\n'
-            exit 0
-          fi
-
-          gh auth setup-git
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/container-compose.rb Formula/container.rb
-          git commit -m "chore(homebrew): repair stable stack ${RELEASE_VERSION}"
-          git push
+          python3 -I ../release-tools/Tools/release/commit-homebrew.py container-compose.rb container.rb \
+            "chore(homebrew): repair stable stack ${RELEASE_VERSION}"
 
       - name: Verify repaired stable Homebrew output closure
         env:

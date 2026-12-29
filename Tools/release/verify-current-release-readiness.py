@@ -275,7 +275,7 @@ def reusable_current(repository: str, head: str) -> str:
         # workflow blobs because the comparison patch can be truncated.
         before, after = (github(f"{prefix}/contents/{workflow}?ref={rev}", raw=True)
                          for rev in (previous, head))
-        boundary = "\n  release-preflight:\n"
+        boundary = "\n      - name: Select release preflight\n"
         # The download step transfers already sealed packages. The producer,
         # checksums, attestations and every other consumer step must match.
         transport = "\n      - name: Download only this run's sealed packages\n        uses: actions/download-artifact@"

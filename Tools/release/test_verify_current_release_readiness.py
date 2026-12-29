@@ -106,7 +106,7 @@ class VerifyCurrentReleaseReadinessTests(unittest.TestCase):
         with patch.object(self.module, "github", side_effect=responses):
             self.assertEqual(self.module.reusable_current(self.repository, head), self.tag)
         compare["files"].append(dict(filename=".github/workflows/prebuilt-binaries.yml", status="modified"))
-        before = "resolver\n  release-preflight:\npackage"
+        before = "resolver\n      - name: Select release preflight\npackage"
         for after, expected in ((before.replace("resolver", "check"), self.tag), (before + " changed", "")):
             with patch.object(self.module, "github", side_effect=responses[:3] + [before, after] + responses[3:]):
                 self.assertEqual(self.module.reusable_current(self.repository, head), expected)

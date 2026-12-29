@@ -17,8 +17,8 @@
 
 set -euo pipefail
 
-if [[ "$#" -ne 1 ]]; then
-    printf 'usage: %s ARCHIVE\n' "$(basename "$0")" >&2
+if [[ $# != 1 && ! ( $# == 2 && ${2:-} == --require-container ) ]]; then
+    printf 'usage: %s ARCHIVE [--require-container]\n' "$(basename "$0")" >&2
     exit 2
 fi
 
@@ -37,14 +37,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
-python3 - "${archive}" "${temporary_root}" <<'PY'
+python3 - "${archive}" "${temporary_root}" "${2:-}" <<'PY'
 import posixpath
 import sys
 import tarfile
 
-archive_path, output_path = sys.argv[1:]
+import time
+
+started = time.monotonic()
+archive_path, output_path, requirement = sys.argv[1:]
 with tarfile.open(archive_path, "r:gz") as package:
-    for member in package.getmembers():
+    members = package.getmembers()
+    if requirement:
+        hosts = [m for m in members if posixpath.normpath(m.name) == "bin/container"]
+        if (len(hosts) != 1 or hosts[0].name != "./bin/container"
+                or not hosts[0].isfile() or not hosts[0].mode & 0o111):
+            raise SystemExit("expected exactly one executable ./bin/container")
+    for member in members:
         normalized_name = posixpath.normpath(member.name)
         if (
             member.name.startswith("/")
@@ -77,8 +86,11 @@ with tarfile.open(archive_path, "r:gz") as package:
                     f"unsafe archive link: {member.name} -> {member.linkname}"
                 )
     package.extractall(output_path)
+print(f"Checked and extracted archive in {time.monotonic() - started:.2f}s")
 PY
 
+signature_start=$SECONDS
+host_verified=false
 binary_count=0
 expected_team_identifier=""
 while IFS= read -r -d '' candidate; do
@@ -137,9 +149,17 @@ while IFS= read -r -d '' candidate; do
 
     printf 'Verified Developer ID signature: %s (team %s)\n' \
         "${relative_path}" "${team_identifier}"
+    if [[ "$relative_path" == bin/container ]]; then
+        host_verified=true
+    fi
     ((binary_count += 1))
 done < <(find "${temporary_root}" -type f -print0)
 
+printf 'Signature checks took %ss\n' "$((SECONDS - signature_start))"
+if [[ "${2:-}" == --require-container && "$host_verified" != true ]]; then
+    printf 'Missing signed Mach-O at bin/container\n' >&2
+    exit 1
+fi
 if ((binary_count == 0)); then
     printf 'archive contains no Mach-O binaries: %s\n' "${archive}" >&2
     exit 1

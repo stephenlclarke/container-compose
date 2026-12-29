@@ -1962,8 +1962,8 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
     def test_runtime_archive_is_verified_before_formula_promotion(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
         renderer = FORMULA_RENDERER.read_text(encoding="utf-8")
-        self.assertIn('tar -tzf "$runtime_local_asset"', workflow)
-        self.assertIn("grep -Fx './bin/container'", workflow)
+        self.assertNotIn('tar -tzf "$runtime_local_asset"', workflow)
+        self.assertIn('verify-developer-id-archive.sh "$runtime_local_asset" --require-container', workflow)
         self.assertIn('verify_archive_entry "${RUNTIME_ASSET}" "./bin/container" "runtime"', renderer)
         self.assertIn("published ${label} package archive is corrupt", renderer)
         self.assertIn(
@@ -2544,25 +2544,22 @@ github_cli() {{
             workflow.count("GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}"),
             3,
         )
-        self.assertEqual(workflow.count("gh auth setup-git"), 2)
+        self.assertEqual(workflow.count("commit-homebrew.py"), 2)
+        self.assertNotIn("git push", workflow)
+        self.assertNotIn("gh auth setup-git", workflow)
 
     def test_homebrew_configuration_fails_before_codeql_and_product_builds(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
-        fail_fast = workflow[
-            workflow.index("  release-preflight:") : workflow.index(
-                "  package:"
-            )
-        ]
-
-        self.assertIn("name: Fail-Fast Release Configuration", workflow)
-        self.assertIn("name: Checkout immutable release control tools", fail_fast)
-        self.assertIn("ref: ${{ github.sha }}", fail_fast)
-        self.assertIn("name: Verify Current host and published builder pins", fail_fast)
-        self.assertIn("name: Require exact Current VM-init authority", fail_fast)
-        self.assertIn("name: Require the pinned Container runtime release", fail_fast)
-        self.assertIn("--check-metadata Package.resolved", fail_fast)
-        guest = fail_fast.split("name: Require exact Current VM-init authority", 1)[1].split("      - name:", 1)[0]
-        self.assertIn("GH_TOKEN: ${{ github.token }}", guest)
+        preflight = workflow[workflow.index("      - name: Select release preflight"):workflow.index("  package:")]
+        self.assertIn("name: Checkout immutable release control tools", preflight)
+        self.assertIn("ref: ${{ github.sha }}", preflight)
+        self.assertIn("bash release-tools/Tools/release/verify-release-inputs.sh", preflight)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", preflight)
+        fail_fast = (ROOT / "Tools/release/verify-release-inputs.sh").read_text()
+        self.assertIn("verify_guest &", fail_fast)
+        self.assertIn("fetch-container-runtime-release.sh", fail_fast)
+        self.assertIn("--check-metadata container-compose/Package.resolved", fail_fast)
+        guest = fail_fast.split("verify_guest() {", 1)[1].split("checkout_formula()", 1)[0]
         self.assertNotIn("HOMEBREW_TAP_TOKEN", guest)
         self.assertNotIn("/artifacts", guest)
         self.assertIn("fetch-guest-release.sh", guest)
@@ -2584,7 +2581,7 @@ github_cli() {{
         )
         self.assertNotIn("--user", fail_fast)
         self.assertIn(
-            "for component in container-builder-shim container",
+            "for pin in container-builder-shim container",
             fail_fast,
         )
         self.assertIn('gh api "repos/${repository}/git/ref/tags/$tag"', fail_fast)
@@ -2592,10 +2589,7 @@ github_cli() {{
             "update the stack pin before packaging",
             fail_fast,
         )
-        self.assertLess(
-            fail_fast.index("name: Verify Current host and published builder pins"),
-            fail_fast.index("name: Require a writable Homebrew promotion token"),
-        )
+        self.assertLess(fail_fast.index('wait "$pid"'), fail_fast.index("homebrew-preflight.py"))
         self.assertIn(
             "python3 release-tools/Tools/release/homebrew-preflight.py", fail_fast
         )
@@ -2603,9 +2597,9 @@ github_cli() {{
             "python3 container-compose/Tools/release/homebrew-preflight.py", fail_fast
         )
         self.assertIn(".permissions.push", workflow)
-        self.assertIn("name: Checkout pinned Container formula source", workflow)
-        self.assertIn("--container-repository container", workflow)
-        self.assertLess(workflow.index("name: Fail-Fast Release Configuration"), workflow.index("name: Package"))
+        self.assertIn('git -C container checkout -q --detach "$ref"', fail_fast)
+        self.assertIn("--container-repository container", fail_fast)
+        self.assertLess(workflow.index("name: Select release preflight"), workflow.index("name: Package"))
         freshness = workflow[
             workflow.index("- name: Verify current source is still latest") : workflow.index(
                 "- name: Checkout immutable release control tools",
@@ -2993,7 +2987,8 @@ github_cli() {{
     def test_current_verifies_the_producer_without_uploading_a_guest(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text()
         verifier = (ROOT / "Tools/release/fetch-guest-release.sh").read_text()
-        self.assertIn("fetch-guest-release.sh", workflow.split("  package:", 1)[0])
+        self.assertIn("verify-release-inputs.sh", workflow.split("  package:", 1)[0])
+        self.assertIn("fetch-guest-release.sh", (ROOT / "Tools/release/verify-release-inputs.sh").read_text())
         for token in ("verify_guest_release.py", "gh attestation verify", "--signer-workflow",
                       "--deny-self-hosted-runners", "--expected-digest", "validate-oci-image-layout.py",
                       "vminit:container-compose", "ghcr.io/$repo/vminit:$containerization_ref"):
@@ -4270,8 +4265,8 @@ formula_digest="sha256:${DIGEST}"
 
         self.assertNotIn("use-stack-container.sh", package_build)
         self.assertNotIn("use-stack-containerization.sh", package_build)
-        self.assertIn("- name: Checkout container dependency", workflow)
-        self.assertIn("- name: Checkout containerization dependency", workflow)
+        self.assertIn('fetch_pin container "$CONTAINER_REF" &', workflow)
+        self.assertIn('fetch_pin containerization "$CONTAINERIZATION_REF" &', workflow)
 
     def test_stable_and_current_release_authority_select_trusted_ci(self) -> None:
         stable_gate = STABLE_GATE_WORKFLOW.read_text(encoding="utf-8")
@@ -4344,7 +4339,7 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn("needs.analyze.result", codeql)
         self.assertNotIn("codeql-release:", package)
         self.assertNotIn("github/codeql-action", package_job)
-        self.assertIn("needs.release-preflight.result == 'success'", package_job)
+        self.assertIn("needs.resolve-publish-context.result == 'success'", package_job)
         self.assertNotIn("workflow run codeql.yml", benchmark)
 
     def test_benchmark_publication_rechecks_exact_release_authority(self) -> None:
