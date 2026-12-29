@@ -117,7 +117,11 @@ def dispatch_records(root: Path, version: str) -> list[dict[str, Any]]:
 
 def expected_inventory(names, expected):
     if "stack-refs.json" in names:
-        return tuple(n for n in expected if not n.startswith("container-release-arm64.")) + ("stack-refs.json",)
+        # The producer archives are external. Keep a historical guest pair
+        # together if either member exists so partial copies still fail.
+        mirrored = any(name.startswith("container-vminit-") for name in names)
+        excluded = ("container-release-arm64.",) if mirrored else ("container-release-arm64.", "container-vminit-")
+        return tuple(n for n in expected if not n.startswith(excluded)) + ("stack-refs.json",)
     return expected
 
 

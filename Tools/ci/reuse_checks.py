@@ -263,6 +263,7 @@ def changed_paths(base, sha):
 # These exact paths distribute or inspect finished archives. Neither Swift
 # profile executes them. Changes still require source and tooling checks.
 DISTRIBUTION_ONLY = {
+    b".github/workflows/stable-release-gate.yml",
     b".github/workflows/current-demo.yml",
     b".github/workflows/historical-benchmark.yml",
     b".github/workflows/published-benchmark.yml",
@@ -287,6 +288,8 @@ DISTRIBUTION_ONLY = {
 # Only these distribution inputs are independent of Tools/ci and Tools/build.
 # Keep this list explicit. A new release helper may also be a build input.
 RELEASE_SUITE_ONLY = {
+    b"Tools/release/release-state.py",
+    b"Tools/release/test_release_state.py",
     b".github/workflows/current-demo.yml",
     b".github/workflows/prebuilt-binaries.yml",
     b"scripts/CONTAINER_STACK_RELEASE.sh",
