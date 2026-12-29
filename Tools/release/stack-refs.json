@@ -1,17 +1,11 @@
 {
   "components": {
     "container": {
-      "ref": "ba78ab6ad5284cd597ecfde350945a046110b0f3",
+      "ref": "7e878c6c25e1313e9f3b4b5b742f7d4cefcdc486",
       "repository": "stephenlclarke/container",
       "runtimeRelease": {
-        "tag": "homebrew-main-389-ba78ab6ad528",
-        "sha256": "41d36d2d8c8b3d1217fd12729d09f8040b4d17d1ce6e111560e43335cdeebb79",
-        "recovery": {
-          "workflowCommit": "3eee99a89ce9bca07506ecd24f7c510df0057797",
-          "run": 52260031615,
-          "attempt": 1,
-          "build": 52238724051
-        }
+        "tag": "homebrew-main-395-7e878c6c25e1",
+        "sha256": "dfc0164e4722c4128ab639fb39e70b338e88e0e58ca7873bd4e8b89c275c4b34"
       }
     },
     "container-builder-shim": {
