@@ -110,6 +110,17 @@ class HomebrewPreflightTests(unittest.TestCase):
             r"^current-[0-9a-f]{40}$",
         )
 
+    def test_direct_container_still_has_the_compose_version(self) -> None:
+        path = self.tap / "Formula/container.rb"
+        direct = formula("Container", "homebrew-main-395-7e878c6c25e1",
+                         "container-homebrew-main-release-arm64.tar.gz", "0.14.0")
+        direct = direct.replace("/container-compose/", "/container/")
+        path.write_text(direct)
+        PREFLIGHT.validate_tap(self.tap, require_clean=False)
+        path.write_text(direct.replace("0.14.0", "0.14.1"))
+        with self.assertRaisesRegex(ValueError, "does not match Compose version"):
+            PREFLIGHT.validate_tap(self.tap, require_clean=False)
+
     def test_rejects_mismatched_stable_formulae(self) -> None:
         path = self.tap / "Formula" / "container-compose.rb"
         path.write_text(

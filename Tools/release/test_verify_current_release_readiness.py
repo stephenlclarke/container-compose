@@ -17,7 +17,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -131,6 +133,27 @@ class VerifyCurrentReleaseReadinessTests(unittest.TestCase):
                      "Tools/release/package.sh", "Makefile", "unknown"):
             item = dict(filename=path, status="modified")
             self.assertFalse(self.module.same_package(dict(compare, files=compare["files"] + [item]), self.sha, head))
+
+    def test_direct_runtime_requires_source_lock_and_matching_formula(self):
+        payload = self.payload()
+        raw = TOOL.with_name("stack-refs.json").read_bytes()
+        host = json.loads(raw)["components"]["container"]["runtimeRelease"]
+        assets = payload["release"]["assets"]
+        assets[:] = [item for item in assets if not item["name"].startswith("container-current-")]
+        assets.append(dict(assets[0], name="stack-refs.json", digest="sha256:" + hashlib.sha256(raw).hexdigest()))
+        payload["container_formula"] = (
+            f'  url "https://github.com/stephenlclarke/container/releases/download/{host["tag"]}/'
+            'container-homebrew-main-release-arm64.tar.gz"\n'
+            f'  sha256 "{host["sha256"]}"\n  version "current.42.{self.sha[:12]}"\n'
+        )
+        with patch.object(self.module, "github", return_value=raw.decode()):
+            self.verify(payload)
+            for field in (host["sha256"], host["tag"], "current.42"):
+                with self.subTest(field=field), self.assertRaises(self.module.ReadinessError):
+                    self.verify(dict(payload, container_formula=payload["container_formula"].replace(field, "other")))
+        with patch.object(self.module, "github", return_value=raw.decode() + " "):
+            with self.assertRaises(self.module.ReadinessError):
+                self.verify(payload)
 
     def test_accepts_the_complete_exact_authority(self) -> None:
         self.assertEqual(self.verify(self.payload()), "2026-09-11T20:10:00Z")

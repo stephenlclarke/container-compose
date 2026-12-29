@@ -542,3 +542,21 @@ current_extra_calls="${temporary_directory}/current-extra.calls"
 run_publisher branch missing "${current_extra_calls}" "${extra_assets}" stage
 grep -Fqx "release upload ${current_tag} ${runtime_asset} --repo stephenlclarke/container-compose" "${current_extra_calls}"
 grep -Fqx "release upload ${current_tag} ${runtime_checksum} --repo stephenlclarke/container-compose" "${current_extra_calls}"
+
+# Linked releases must upload the lock in both lanes, never a host archive.
+lock_asset="$temporary_directory/stack-refs.json"
+# This fixture uses the same bytes for every uploaded file.
+touch "$lock_asset"
+printf '%s\n' "$lock_asset" > "$extra_assets"
+for lane in tag branch; do
+  calls="$temporary_directory/linked-$lane.calls"
+  if [[ "$lane" == tag ]]; then
+    run_publisher tag missing "$calls" "$extra_assets"
+  else
+    run_publisher branch missing "$calls" "$extra_assets" stage
+  fi
+  grep -Fq " $lock_asset --repo " "$calls"
+  if grep -Eq 'release upload .*container-(release|current-[0-9a-f]+)-arm64[.]tar[.]gz' "$calls"; then
+    exit 1
+  fi
+done

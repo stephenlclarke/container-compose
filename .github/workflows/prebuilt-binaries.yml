@@ -412,8 +412,7 @@ jobs:
                           printf '%s\n' \
                             "container-compose-plugin-current-${short_sha}-arm64.tar.gz" \
                             "container-compose-plugin-current-${short_sha}-arm64.tar.gz.sha256" \
-                            "container-current-${short_sha}-arm64.tar.gz" \
-                            "container-current-${short_sha}-arm64.tar.gz.sha256" \
+                            "stack-refs.json" \
                             "container-vminit-current-${short_sha}-arm64.oci.tar" \
                             "container-vminit-current-${short_sha}-arm64.oci.tar.sha256" \
                             "release-highlights-current-${short_sha}.json" \
@@ -446,17 +445,20 @@ jobs:
                     current_formula_run_number=""
                     if [[ "${current_release_complete}" == "true" ]]; then
                       current_tap_complete="true"
+                      stack="$(github_authority_query 'Current stack' api -H 'Accept: application/vnd.github.raw+json' \
+                        "repos/$GITHUB_REPOSITORY/contents/Tools/release/stack-refs.json?ref=$WORKFLOW_RUN_HEAD_SHA")"
+                      stack_digest="$(jq -er '.assets[] | select(.name=="stack-refs.json") | .digest' <<<"$current_release_output")"
+                      [[ "$stack_digest" == "sha256:$(printf '%s\n' "$stack" | sha256sum | cut -d' ' -f1)" ]]
                       for formula in container-current container-compose-current; do
                         if [[ "${formula}" == "container-current" ]]; then
-                          formula_asset="container-current-${short_sha}-arm64.tar.gz"
+                          runtime_tag="$(jq -er '.components.container.runtimeRelease.tag' <<<"$stack")"
+                          expected_formula_url="https://github.com/stephenlclarke/container/releases/download/$runtime_tag/container-homebrew-main-release-arm64.tar.gz"
+                          formula_digest="sha256:$(jq -er '.components.container.runtimeRelease.sha256' <<<"$stack")"
                         else
                           formula_asset="container-compose-plugin-current-${short_sha}-arm64.tar.gz"
+                          expected_formula_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${current_tag}/${formula_asset}"
+                          formula_digest="$(jq -er --arg name "$formula_asset" '.assets[] | select(.name == $name) | .digest' <<<"$current_release_output")"
                         fi
-                        formula_digest="$(
-                          jq -r --arg name "${formula_asset}" \
-                            '.assets[] | select(.name == $name) | .digest // ""' \
-                            <<<"${current_release_output}"
-                        )"
                         formula_body="$(
                           github_authority_query "${formula} formula" \
                             api -H 'Accept: application/vnd.github.raw+json' \
@@ -474,7 +476,6 @@ jobs:
                           sed -nE 's/^  version "([^"]+)"[[:space:]]*$/\1/p' \
                             <<<"${formula_body}"
                         )"
-                        expected_formula_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${current_tag}/${formula_asset}"
                         if [[ "${formula_url}" != "${expected_formula_url}" ]] ||
                           [[ ! "${formula_digest}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
                           [[ "${formula_sha256}" != "${formula_digest#sha256:}" ]] ||
@@ -592,7 +593,9 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: Tools/release/verify-current-release-readiness.py
+          sparse-checkout: |
+            Tools/release/verify-current-release-readiness.py
+            Tools/release/runtime_reference.py
 
       - name: Keep a verified Current package after CI-only changes
         id: keep
@@ -1383,7 +1386,7 @@ jobs:
           python3 container-compose/Tools/release/write-sha256-sidecar.py \
             "${RUNNER_TEMP}/${authority_asset}"
           # Complete the provisional retained authority pair immediately. On a
-          # retry this makes the earlier signed package/runtime bytes reusable
+          # retry this makes the earlier signed plugin bytes reusable
           # before staging compares newly timestamp-signed build products.
           python3 release-tools/Tools/release/retain-local-release-assets.py retain \
             --root "${retained_root}" --version "${PUBLISH_REF_NAME}" \
@@ -1560,55 +1563,20 @@ jobs:
         id: runtime-package
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISH_REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
-          PUBLISH_REF_NAME: ${{ needs.resolve-publish-context.outputs.ref_name }}
-          PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
-          RELEASE_TAG: ${{ steps.lane.outputs.release_tag }}
           FORMULA_VERSION: ${{ steps.lane.outputs.formula_version }}
         shell: bash
         run: |
           set -euo pipefail
-          case "${PUBLISH_REF_TYPE}" in
-            branch)
-              runtime_tag="${RELEASE_TAG}"
-              runtime_asset="container-current-${PUBLISH_SHA:0:12}-arm64.tar.gz"
-              runtime_version="${FORMULA_VERSION}"
-              runtime_repository="${GITHUB_REPOSITORY}"
-              ;;
-            tag)
-              runtime_tag="${PUBLISH_REF_NAME}"
-              runtime_asset="container-release-arm64.tar.gz"
-              runtime_version="${PUBLISH_REF_NAME}"
-              runtime_repository="${GITHUB_REPOSITORY}"
-              ;;
-            *)
-              printf 'unsupported runtime package lane: %s\n' "${PUBLISH_REF_TYPE}" >&2
-              exit 1
-              ;;
-          esac
-
+          runtime_asset="container-homebrew-main-release-arm64.tar.gz"
           runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"
           CONTAINER_ARCHIVE_CACHE="$HOME/Library/Caches/container-compose/runtime" \
-          bash container-compose/Tools/release/fetch-container-runtime-release.sh \
+          bash release-tools/Tools/release/fetch-container-runtime-release.sh \
             container-compose/Tools/release/stack-refs.json "$runtime_local_asset" container-compose/Package.resolved
-          python3 container-compose/Tools/release/write-sha256-sidecar.py "${runtime_local_asset}"
-          runtime_sha="$(awk '{print $1}' "${runtime_local_asset}.sha256")"
-          if ! tar -tzf "${runtime_local_asset}" >/dev/null; then
-            printf 'runtime package archive is corrupt: %s\n' "${runtime_asset}" >&2
-            exit 1
-          fi
-          if ! tar -tzf "${runtime_local_asset}" | grep -Fx './bin/container' >/dev/null; then
-            printf 'runtime package is missing bin/container: %s\n' "${runtime_asset}" >&2
-            exit 1
-          fi
-
+          tar -tzf "$runtime_local_asset" | grep -Fx './bin/container' >/dev/null
           {
-            printf 'tag=%s\n' "${runtime_tag}"
-            printf 'asset=%s\n' "${runtime_asset}"
-            printf 'sha256=%s\n' "${runtime_sha}"
-            printf 'version=%s\n' "${runtime_version}"
-            printf 'repository=%s\n' "${runtime_repository}"
-            printf 'local_asset=%s\n' "${runtime_local_asset}"
+            printf 'asset=%s\n' "$runtime_asset"
+            printf 'version=%s\n' "$FORMULA_VERSION"
+            printf 'local_asset=%s\n' "$runtime_local_asset"
           } >> "$GITHUB_OUTPUT"
 
       - name: Materialize exact Current VM-init authority
@@ -1750,16 +1718,15 @@ jobs:
         id: seal
         env:
           ASSET: ${{ steps.lane.outputs.asset }}
-          RUNTIME: ${{ steps.runtime-package.outputs.asset }}
           AUX: ${{ steps.current-init-image.outputs.asset || steps.authority-bundle.outputs.asset }}
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          : "${ASSET:?}" "${RUNTIME:?}" "${AUX:?}"
+          : "${ASSET:?}" "${AUX:?}"
           {
             echo 'checksums<<END'
-            shasum -a 256 "$ASSET" "$RUNTIME" "$AUX" "$ASSET.sha256" "$RUNTIME.sha256" "$AUX.sha256"
+            shasum -a 256 "$ASSET" "$AUX" "$ASSET.sha256" "$AUX.sha256"
             echo END
           } >> "$GITHUB_OUTPUT"
 
@@ -1768,19 +1735,11 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.lane.outputs.asset }}
+          compression-level: 0
           if-no-files-found: error
           path: |
             ${{ runner.temp }}/${{ steps.lane.outputs.asset }}
             ${{ runner.temp }}/${{ steps.lane.outputs.asset }}.sha256
-
-      - name: Upload matched runtime workflow artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          overwrite: true
-          name: ${{ steps.runtime-package.outputs.asset }}
-          path: |
-            ${{ steps.runtime-package.outputs.local_asset }}
-            ${{ steps.runtime-package.outputs.local_asset }}.sha256
 
       - name: Upload exact Current VM-init workflow artifact
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
@@ -1798,6 +1757,7 @@ jobs:
         with:
           overwrite: true
           name: stable-release-authority.tar.gz
+          compression-level: 0
           if-no-files-found: error
           path: |
             ${{ steps.authority-bundle.outputs.local_asset }}
@@ -1820,15 +1780,14 @@ jobs:
         env:
           CHECKSUMS: ${{ needs.package.outputs.signed }}
           PLUGIN: ${{ needs.package.outputs.plugin }}
-          RUNTIME: ${{ needs.package.outputs.runtime }}
           AUX: ${{ needs.package.outputs.guest || needs.package.outputs.authority }}
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/sealed"
-          [[ "$(wc -l <<< "$CHECKSUMS")" == 6 ]]
+          [[ "$(wc -l <<< "$CHECKSUMS")" == 4 ]]
           shasum -a 256 -c - <<< "$CHECKSUMS"
-          for file in "$PLUGIN" "$RUNTIME" "$AUX"; do
+          for file in "$PLUGIN" "$AUX"; do
             [[ "$file" =~ ^[a-zA-Z0-9._-]+$ ]]
             shasum -a 256 -c "$file.sha256"
             mv "$file" "$file.sha256" "$RUNNER_TEMP/"
@@ -1840,11 +1799,6 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/${{ needs.package.outputs.plugin }}
-
-      - name: Attest matched runtime package
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/${{ needs.package.outputs.runtime }}
 
       - name: Attest exact Current VM-init authority
         if: needs.resolve-publish-context.outputs.ref_type == 'branch'
@@ -2037,8 +1991,7 @@ jobs:
               --root "${retained_root}" --version "${COMPOSE_VERSION}" \
               --asset "${RUNNER_TEMP}/${ASSET}" \
               --asset "${RUNNER_TEMP}/${ASSET}.sha256" \
-              --asset "${{ runner.temp }}/${{ needs.package.outputs.runtime }}" \
-              --asset "${{ runner.temp }}/${{ needs.package.outputs.runtime }}.sha256" \
+              --asset "$RUNNER_TEMP/stack-refs.json" \
               --asset "${{ runner.temp }}/${{ needs.package.outputs.authority }}" \
               --asset "${{ runner.temp }}/${{ needs.package.outputs.authority }}.sha256" \
               --asset "${highlights}" --asset "${quality_snapshot_svg}"
@@ -2053,14 +2006,11 @@ jobs:
             fi
           fi
           sha256="$(shasum -a 256 "${RUNNER_TEMP}/${ASSET}" | awk '{print $1}')"
-          runtime_sha256="$(shasum -a 256 "${{ runner.temp }}/${{ needs.package.outputs.runtime }}" | awk '{print $1}')"
-          if [[ "$runtime_sha256" != "$(jq -er '.components.container.runtimeRelease.sha256' Tools/release/stack-refs.json)" ]]; then
-            printf 'Staged runtime is not the reviewed producer archive.\n' >&2
-            exit 1
-          fi
-          printf '%s\n%s\n' \
-            "${{ runner.temp }}/${{ needs.package.outputs.runtime }}" \
-            "${{ runner.temp }}/${{ needs.package.outputs.runtime }}.sha256" > "${extra_assets}"
+          # A producer release owns the signed host. Publish the exact source lock instead.
+          runtime_sha256="$(jq -er '.components.container.runtimeRelease.sha256' Tools/release/stack-refs.json)"
+          runtime_tag="$(jq -er '.components.container.runtimeRelease.tag' Tools/release/stack-refs.json)"
+          cp Tools/release/stack-refs.json "$RUNNER_TEMP/stack-refs.json"
+          printf '%s\n' "$RUNNER_TEMP/stack-refs.json" > "${extra_assets}"
           if [[ "${PUBLISH_REF_TYPE}" == "tag" ]]; then
             printf '%s\n%s\n' \
               "${{ runner.temp }}/${{ needs.package.outputs.authority }}" \
@@ -2086,6 +2036,7 @@ jobs:
             --asset-sha "${sha256}"
             --runtime-asset "${{ needs.package.outputs.runtime }}"
             --runtime-asset-sha "${runtime_sha256}"
+            --runtime-tag "$runtime_tag"
             --head "${PUBLISH_SHA}"
             --release-repo "${GITHUB_REPOSITORY}"
             --component-repo container-builder-shim=../container-builder-shim
@@ -2146,8 +2097,7 @@ jobs:
               --root "${retained_root}" --version "${COMPOSE_VERSION}" \
               --asset "${RUNNER_TEMP}/${ASSET}" \
               --asset "${RUNNER_TEMP}/${ASSET}.sha256" \
-              --asset "${{ runner.temp }}/${{ needs.package.outputs.runtime }}" \
-              --asset "${{ runner.temp }}/${{ needs.package.outputs.runtime }}.sha256" \
+              --asset "$RUNNER_TEMP/stack-refs.json" \
               --asset "${{ runner.temp }}/${{ needs.package.outputs.authority }}" \
               --asset "${{ runner.temp }}/${{ needs.package.outputs.authority }}.sha256" \
               --asset "${highlights}" --asset "${quality_snapshot_svg}"
@@ -2292,7 +2242,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PUBLISH_REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
           ASSET: ${{ needs.package.outputs.plugin }}
-          RUNTIME_ASSET: ${{ needs.package.outputs.runtime }}
           CURRENT_INIT_ASSET: ${{ needs.package.outputs.guest }}
           HIGHLIGHTS_ASSET: ${{ needs.package.outputs.highlights_asset }}
           QUALITY_SNAPSHOT_ASSET: ${{ needs.package.outputs.quality_snapshot_asset }}
@@ -2315,8 +2264,7 @@ jobs:
             retention_arguments+=(
               --current-asset "${ASSET}" \
               --current-asset "${ASSET}.sha256" \
-              --current-asset "${RUNTIME_ASSET}" \
-              --current-asset "${RUNTIME_ASSET}.sha256" \
+              --current-asset "stack-refs.json" \
               --current-asset "${CURRENT_INIT_ASSET}" \
               --current-asset "${CURRENT_INIT_ASSET}.sha256" \
               --current-asset "${HIGHLIGHTS_ASSET}" \
@@ -2336,7 +2284,6 @@ jobs:
           RELEASE_PRERELEASE: ${{ needs.package.outputs.release_prerelease }}
           UPDATE_TAP: ${{ needs.package.outputs.update_tap }}
           ASSET: ${{ needs.package.outputs.plugin }}
-          RUNTIME_LOCAL_ASSET: ${{ runner.temp }}/${{ needs.package.outputs.runtime }}
           CURRENT_INIT_LOCAL_ASSET: ${{ runner.temp }}/${{ needs.package.outputs.guest }}
           AUTHORITY_LOCAL_ASSET: ${{ runner.temp }}/${{ needs.package.outputs.authority }}
           HIGHLIGHTS_ASSET: ${{ needs.package.outputs.highlights_asset }}
@@ -2423,12 +2370,12 @@ jobs:
             --repository "${GITHUB_REPOSITORY}"
             --release-tag "${RELEASE_TAG}"
             --release-ref "${PUBLISH_SHA}"
+            --stack-lock container-compose/Tools/release/stack-refs.json
             --release-prerelease "${RELEASE_PRERELEASE}"
           )
           add_asset "${RUNNER_TEMP}/${ASSET}"
           add_asset "${RUNNER_TEMP}/${ASSET}.sha256"
-          add_asset "${RUNTIME_LOCAL_ASSET}"
-          add_asset "${RUNTIME_LOCAL_ASSET}.sha256"
+          add_asset "container-compose/Tools/release/stack-refs.json"
           add_asset "${RUNNER_TEMP}/${HIGHLIGHTS_ASSET}"
           add_asset "${RUNNER_TEMP}/${QUALITY_SNAPSHOT_ASSET}"
           if [[ "${PUBLISH_REF_TYPE}" == "branch" ]]; then
@@ -2676,6 +2623,7 @@ jobs:
               --repository "${GITHUB_REPOSITORY}" \
               --release-tag "${RELEASE_TAG}" \
               --release-ref "${RELEASE_REF}" \
+              --stack-lock container-compose/Tools/release/stack-refs.json \
               --release-prerelease false \
               --tap homebrew-tap \
               --tap-ref "${tap_ref}" \

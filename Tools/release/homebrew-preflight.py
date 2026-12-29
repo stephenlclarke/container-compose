@@ -138,6 +138,11 @@ def validate_tap(
         parsed = urlparse(formula.url)
         if parsed.scheme != "https" or parsed.netloc != "github.com":
             raise ValueError(f"{name}: release URL must use https://github.com")
+        if name in {"container", "container-current"} and re.fullmatch(
+            r"https://github[.]com/stephenlclarke/container/releases/download/"
+            r"homebrew-main-[0-9]+-[a-f0-9]{12}/container-homebrew-main-release-arm64[.]tar[.]gz", formula.url
+        ):
+            continue
         if f"/{EXPECTED_REPOSITORY}/releases/download/" not in parsed.path:
             raise ValueError(f"{name}: release URL points outside {EXPECTED_REPOSITORY}")
         if lane == "stable":
@@ -176,12 +181,16 @@ def validate_tap(
                     f"found {formula.asset}"
                 )
 
-    if formulae["container"].release_tag != formulae["container-compose"].release_tag:
-        raise ValueError("stable Container and Compose formulae do not use the same release tag")
     if formulae["container-current"].version != formulae["container-compose-current"].version:
         raise ValueError("Current Container and Compose formulae do not use the same version")
-    if formulae["container-current"].release_tag != formulae["container-compose-current"].release_tag:
-        raise ValueError("Current Container and Compose formulae do not use the same release tag")
+    for suffix in ("", "-current"):
+        host, plugin = formulae["container" + suffix], formulae["container-compose" + suffix]
+        if host.release_tag.startswith("homebrew-main-"):
+            if host.version != (plugin.version or plugin.release_tag):
+                raise ValueError("Container producer formula does not match Compose version")
+        elif host.release_tag != plugin.release_tag:
+            lane = "Current" if suffix else "stable"
+            raise ValueError(f"{lane} Container and Compose formulae do not use the same release tag")
     return formulae
 
 

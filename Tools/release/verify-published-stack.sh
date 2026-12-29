@@ -30,9 +30,11 @@ jq -n --slurpfile release "$temp/release" --slurpfile runs "$temp/runs" \
 bash Tools/release/fetch-container-runtime-release.sh "$lock" --check-metadata "$candidate/Package.resolved"
 host=$(jq -er '.components.container.runtimeRelease.sha256' "$lock")
 [[ $(jq -er '.components.containerization.guestRuntime.archiveSHA256' "$lock") == "$guest" ]]
-jq -e --arg guest "sha256:$guest" --arg host "sha256:$host" --arg short "$short" '
+lock_digest=$(shasum -a 256 "$lock" | awk '{print $1}')
+jq -e --arg lock "sha256:$lock_digest" --arg guest "sha256:$guest" --arg host "sha256:$host" --arg short "$short" '
     (.assets | all(.state == "uploaded" and .size > 0)) and
-    (.assets | any(.name == ("container-current-"+$short+"-arm64.tar.gz") and .digest == $host)) and
+    (.assets | if any(.name == "stack-refs.json") then any(.name == "stack-refs.json" and .digest == $lock)
+        else any(.name == ("container-current-"+$short+"-arm64.tar.gz") and .digest == $host) end) and
     (.assets | any(.name == ("container-vminit-current-"+$short+"-arm64.oci.tar") and .digest == $guest))
 ' "$temp/release" >/dev/null
 

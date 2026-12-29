@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import base64
 import json
@@ -293,6 +294,22 @@ class ReleaseStateTests(unittest.TestCase):
         self.assertIn("incomplete remote release", state["next_action"])
         self.assertEqual(state["actions"][0]["name"], "upload-missing-assets")
         self.assertIn("side_effects", state["actions"][0])
+
+    def test_linked_inventory_needs_the_verified_lock_instead_of_a_mirror(self) -> None:
+        lock = SCRIPT.with_name("stack-refs.json")
+        expected = MODULE.expected_inventory(["stack-refs.json"], MODULE.EXPECTED_DRAFT_ASSETS)
+        self.assertIn("stack-refs.json", expected)
+        self.assertFalse(any(name.startswith("container-release-") for name in expected))
+        assets = {name: {"sha256": "a" * 64} for name in expected}
+        record = {"path": str(lock), "sha256": hashlib.sha256(lock.read_bytes()).hexdigest()}
+        assets["stack-refs.json"] = record
+        manifest = {"assets": assets}
+        values = MODULE.formula_expectations(manifest, "1.2.3", "owner/repo")
+        release = json.loads(lock.read_bytes())["components"]["container"]["runtimeRelease"]
+        self.assertIn("/container/releases/download/" + release["tag"], values["runtime_url"])
+        self.assertEqual(release["sha256"], values["runtime_sha256"])
+        record["sha256"] = "b" * 64
+        self.assertIsNone(MODULE.formula_expectations(manifest, "1.2.3", "owner/repo"))
 
     def test_latest_postconditions_are_bound_to_formulae_and_docs_run(self) -> None:
         compose_url = (

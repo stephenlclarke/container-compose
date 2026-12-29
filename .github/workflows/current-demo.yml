@@ -156,7 +156,7 @@ jobs:
           set -euo pipefail
           short_sha="${PUBLISH_SHA:0:12}"
           plugin_asset="container-compose-plugin-current-${short_sha}-arm64.tar.gz"
-          runtime_asset="container-current-${short_sha}-arm64.tar.gz"
+          runtime_asset="container-homebrew-main-release-arm64.tar.gz"
           init_asset="container-vminit-current-${short_sha}-arm64.oci.tar"
           download_root="${RUNNER_TEMP}/container-compose-current-demo-downloads"
           rm -rf -- "${download_root}"
@@ -166,16 +166,18 @@ jobs:
             --dir "${download_root}" \
             --pattern "${plugin_asset}" \
             --pattern "${plugin_asset}.sha256" \
-            --pattern "${runtime_asset}" \
-            --pattern "${runtime_asset}.sha256" \
+            --pattern stack-refs.json \
             --pattern "${init_asset}" \
             --pattern "${init_asset}.sha256"
           (
             cd "${download_root}"
             shasum -a 256 -c "${plugin_asset}.sha256"
-            shasum -a 256 -c "${runtime_asset}.sha256"
             shasum -a 256 -c "${init_asset}.sha256"
           )
+          cmp Tools/release/stack-refs.json "$download_root/stack-refs.json"
+          CONTAINER_ARCHIVE_CACHE="$HOME/Library/Caches/container-compose/runtime" \
+            bash Tools/release/fetch-container-runtime-release.sh Tools/release/stack-refs.json \
+              "$download_root/$runtime_asset" Package.resolved
           Tools/release/verify-developer-id-archive.sh "${download_root}/${plugin_asset}"
           Tools/release/verify-developer-id-archive.sh "${download_root}/${runtime_asset}"
           gh attestation verify "${download_root}/${init_asset}" \

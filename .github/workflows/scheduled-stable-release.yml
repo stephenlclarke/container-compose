@@ -466,6 +466,21 @@ jobs:
               --interval 30
           }
 
+          verify_matched_formula() {
+            local name="$1" text="$2" digest tag lock
+            if [[ "$name" == container ]] && jq -e 'any(.assets[]; .name=="stack-refs.json")' <<<"$release" >/dev/null; then
+              lock="$(gh api -H 'Accept: application/vnd.github.raw+json' \
+                "repos/$GITHUB_REPOSITORY/contents/Tools/release/stack-refs.json?ref=$RELEASE_TAG")" || return 1
+              digest="$(jq -er '.components.container.runtimeRelease.sha256' <<<"$lock")" || return 1
+              tag="$(jq -er '.components.container.runtimeRelease.tag' <<<"$lock")" || return 1
+              grep -Fxq "  version \"$RELEASE_TAG\"" <<<"$text" &&
+                grep -Fxq "  sha256 \"$digest\"" <<<"$text" &&
+                grep -Fxq "  url \"https://github.com/stephenlclarke/container/releases/download/$tag/container-homebrew-main-release-arm64.tar.gz\"" <<<"$text"
+            else
+              grep -Fq "/releases/download/$RELEASE_TAG/" <<<"$text"
+            fi
+          }
+
           gh run watch "${STABLE_GATE_RUN_ID}" \
             --repo "${GITHUB_REPOSITORY}" \
             --exit-status \
@@ -476,6 +491,7 @@ jobs:
             latest="$(
               gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name'
             )"
+            release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")"
             formula_current=true
             if [[ "${latest}" == "${RELEASE_TAG}" ]]; then
               for formula in container container-compose; do
@@ -483,8 +499,7 @@ jobs:
                   gh api -H 'Accept: application/vnd.github.raw+json' \
                     "repos/stephenlclarke/homebrew-tap/contents/Formula/${formula}.rb?ref=main"
                 )"
-                if ! grep -F "/releases/download/${RELEASE_TAG}/" \
-                  <<<"${contents}" >/dev/null; then
+                if ! verify_matched_formula "$formula" "$contents"; then
                   formula_current=false
                 fi
               done
@@ -512,8 +527,7 @@ jobs:
                 gh api -H 'Accept: application/vnd.github.raw+json' \
                   "repos/stephenlclarke/homebrew-tap/contents/Formula/${formula}.rb?ref=main"
               )"
-              grep -F "/releases/download/${RELEASE_TAG}/" \
-                <<<"${contents}" >/dev/null
+              verify_matched_formula "$formula" "$contents"
             done
           fi
           printf 'Published and verified container-compose %s.\n' \

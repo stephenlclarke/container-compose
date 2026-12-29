@@ -35,6 +35,7 @@ LEGACY_PIN_HIGHLIGHT = re.compile(
 )
 STABLE_RETAINED_ASSETS = frozenset(
     {
+        "stack-refs.json",
         "container-release-arm64.tar.gz",
         "container-release-arm64.tar.gz.sha256",
         "container-compose-plugin-release-arm64.tar.gz",

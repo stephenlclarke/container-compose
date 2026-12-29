@@ -1951,10 +1951,10 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
         self.assertIn("Tools/release/container-compose.rb.in", workflow)
         self.assertNotIn("Formula/container-compose.rb", workflow)
 
-    def test_stable_formulae_use_runtime_packaged_with_the_stable_release(self) -> None:
+    def test_stable_formulae_use_the_locked_producer_release(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn('runtime_asset="container-release-arm64.tar.gz"', workflow)
-        self.assertIn('runtime_repository="${GITHUB_REPOSITORY}"', workflow)
+        self.assertIn('runtime_asset="container-homebrew-main-release-arm64.tar.gz"', workflow)
+        self.assertIn('--stack-lock container-compose/Tools/release/stack-refs.json', workflow)
         self.assertIn("RELEASE_EXTRA_ASSETS_FILE=\"${extra_assets}\"", workflow)
         self.assertTrue(FORMULA_RENDERER.is_file())
         self.assertIn("RUNTIME_ASSET", FORMULA_RENDERER.read_text(encoding="utf-8"))
@@ -1962,7 +1962,7 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
     def test_runtime_archive_is_verified_before_formula_promotion(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
         renderer = FORMULA_RENDERER.read_text(encoding="utf-8")
-        self.assertIn('tar -tzf "${runtime_local_asset}" >/dev/null', workflow)
+        self.assertIn('tar -tzf "$runtime_local_asset"', workflow)
         self.assertIn("grep -Fx './bin/container'", workflow)
         self.assertIn('verify_archive_entry "${RUNTIME_ASSET}" "./bin/container" "runtime"', renderer)
         self.assertIn("published ${label} package archive is corrupt", renderer)
@@ -1984,14 +1984,12 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
         package_step = workflow.split("- name: Fetch matched runtime package", 1)[1].split(
             "\n      - name:", 1
         )[0]
-        lanes, shared = package_step.split("          esac", 1)
-        self.assertIn('runtime_asset="container-current-${PUBLISH_SHA:0:12}-arm64.tar.gz"', lanes)
-        self.assertIn('runtime_asset="container-release-arm64.tar.gz"', lanes)
-        destination = shared.index('runtime_local_asset="${RUNNER_TEMP}/${runtime_asset}"')
-        fetch = shared.index("fetch-container-runtime-release.sh")
-        sidecar = shared.index(f'python3 container-compose/{writer} "${{runtime_local_asset}}"')
-        self.assertLess(destination, fetch)
-        self.assertLess(fetch, sidecar)
+        self.assertIn("fetch-container-runtime-release.sh", package_step)
+        self.assertNotIn(writer, package_step)
+        self.assertNotIn("Upload matched runtime", workflow)
+        self.assertNotIn("Attest matched runtime", workflow)
+        self.assertNotIn("path: ${{ steps.runtime-package.outputs.local_asset }}", workflow)
+        self.assertIn("compression-level: 0", workflow)
 
     def test_formula_renderer_uses_an_authenticated_published_release(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
@@ -2938,8 +2936,8 @@ github_cli() {{
 
     def test_current_formulae_use_the_matched_runtime_in_an_immutable_prerelease(self) -> None:
         workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn('runtime_asset="container-current-${PUBLISH_SHA:0:12}-arm64.tar.gz"', workflow)
-        self.assertIn('runtime_repository="${GITHUB_REPOSITORY}"', workflow)
+        self.assertIn('runtime_tag="$(jq -er', workflow)
+        self.assertIn('--runtime-tag "$runtime_tag"', workflow)
         self.assertIn('release_tag="current-${PUBLISH_SHA}"', workflow)
         self.assertIn('release_title="Current build"', workflow)
         self.assertIn('asset="container-compose-plugin-current-${short_sha}-arm64.tar.gz"', workflow)
@@ -2952,7 +2950,7 @@ github_cli() {{
             "FORMULA_VERSION: ${{ needs.package.outputs.formula_version }}",
             workflow,
         )
-        self.assertIn('runtime_version="${FORMULA_VERSION}"', workflow)
+        self.assertIn("printf 'version=%s\\n' \"$FORMULA_VERSION\"", workflow)
         self.assertNotIn('runtime_version="current.${PUBLISH_SHA:0:12}"', workflow)
         self.assertIn('RELEASE_PHASE="${release_phase}"', workflow)
         self.assertIn("Publish Current build release", workflow)

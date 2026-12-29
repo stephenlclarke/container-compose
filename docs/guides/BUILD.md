@@ -608,9 +608,9 @@ The package workflow also requires the repository secrets
 `DEVELOPER_ID_APPLICATION_P12_BASE64` and
 `DEVELOPER_ID_APPLICATION_P12_PASSWORD`. It imports that certificate into a
 temporary non-extractable keychain only after release authority is established,
-signs every Mach-O executable in the matched Compose and Container archives
-with the hardened runtime and a secure timestamp, verifies the complete
-archives, and removes the keychain before attestation or publication. A
+signs new Compose executables with the hardened runtime and a secure timestamp,
+verifies both archives, and removes the keychain before publication.
+The Container fork signs its own executables. A
 missing, expired, ad hoc, mixed-team, untimestamped, or non-hardened signature
 fails the release.
 
@@ -693,7 +693,7 @@ dispatch accepts a milestone, maintenance or security request and a version
 selector. Use an explicit selector if the commit history cannot be classified.
 Both paths check the release assets and formulae before allocating a runner.
 
-Current and stable **packaging** select a GitHub-hosted Apple Silicon Mac. Before checkout or access to signing credentials, the job checks the runner environment, OS and architecture. The build and packaging jobs use Xcode 27.3 (27C47) and the Go version in the module. Linux preflight checks the release tag, matching dependency locks and published Container archive digest before macOS packaging. The Mac verifies the downloaded bytes, hosted provenance and Developer ID signatures.
+Current and stable **packaging** use the dedicated Apple Silicon runner labelled `compose-mbp`. Before checkout or access to signing credentials, the job checks the runner environment, OS and architecture. The build and packaging jobs use Xcode 27.3 (27C47) and the Go version in the module. Linux preflight checks the release tag, matching dependency locks and published Container archive digest before macOS packaging. The Mac verifies the downloaded bytes, hosted provenance and Developer ID signatures.
 
 After a publication failure, rerun the failed jobs in the same Actions run. If the signed Compose archive was uploaded, the retry verifies the checksum, hosted attestation and signature, then uses those bytes. It compiles and signs Compose only if that run has no retained package. A prior run's archive is not a substitute for this run's signed output.
 
@@ -963,7 +963,11 @@ To deliberately update either pinned Docker reference, change both the Makefile 
 
 ## Package Archive
 
-The matched host runtime comes from the Container fork's signed `container-homebrew-main-release-arm64.tar.gz` archive. Record the producer tag and archive SHA-256 under `components.container.runtimeRelease` (`tag`, `sha256`) in `Tools/release/stack-refs.json`. Both packaging lanes require a published branch prerelease whose tag points to the full pinned commit. Before download, they compare the Containerization and Engine API forks and revisions in that commit's `Package.resolved` with Compose's lock. The Containerization revision must also match the stack lock. The lanes verify the reviewed bytes and the hosted producer attestation against the Container commit. The runtime is not rebuilt or re-signed. Its checksum must still match after final staging.
+The matched host runtime comes from the Container fork's signed `container-homebrew-main-release-arm64.tar.gz` archive. Record the producer tag and archive SHA-256 under `components.container.runtimeRelease` (`tag`, `sha256`) in `Tools/release/stack-refs.json`. Both packaging lanes require a published branch prerelease whose tag points to the full pinned commit. Before download, they compare the Containerization and Engine API forks and revisions in that commit's `Package.resolved` with Compose's lock. The Containerization revision must also match the stack lock. The lanes verify the reviewed bytes and the hosted producer attestation against the Container commit. The Mac uses a digest-checked cache and verifies the producer attestation and Developer ID signatures.
+
+The Container fork owns the only published copy of the host archive. Keep its immutable release available for as long as a Compose release references it. Current and stable publish `stack-refs.json` with the Compose plug-in and link to the Container download in the release notes. The Homebrew Container formula uses the producer URL and SHA-256 with the explicit Compose stack version. This lets several Compose releases use the same signed host without uploading it again.
+
+To recover a linked release, compare the downloaded lock with the tagged source before fetching the archive. The benchmark and recovery tools can also read earlier releases with an embedded Container archive and checksum.
 
 The **Verify released Container runtime** check downloads the same archive on a GitHub-hosted Linux runner and checks it against the Compose package lock. It does not execute the archive or qualify a guest image or native VM case.
 

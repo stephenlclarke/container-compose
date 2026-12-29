@@ -223,16 +223,9 @@ main() {
   # shellcheck disable=SC2153
   download_release_asset "${ASSET}"
   download_release_asset "${ASSET}.sha256"
-  download_release_asset "${RUNTIME_ASSET}"
-  download_release_asset "${RUNTIME_ASSET}.sha256"
-
   compose_sha="$(verify_release_checksum "${ASSET}")"
-  runtime_sha="$(verify_release_checksum "${RUNTIME_ASSET}")"
   verify_archive_entry "${ASSET}" "compose/bin/compose" "Compose"
-  verify_archive_entry "${RUNTIME_ASSET}" "./bin/container" "runtime"
-
   compose_url="https://github.com/${RELEASE_REPOSITORY}/releases/download/${RELEASE_TAG}/${ASSET}"
-  runtime_url="https://github.com/${RELEASE_REPOSITORY}/releases/download/${RELEASE_TAG}/${RUNTIME_ASSET}"
   if [[ "${RELEASE_PRERELEASE}" != "true" ]]; then
     set -- --omit-version
   fi
@@ -249,6 +242,27 @@ main() {
     --asset "${ASSET}" \
     --label "${RELEASE_LABEL}" \
     --sha256 "${compose_sha}"
+
+  # Legacy releases embedded the runtime. New releases bind the producer through
+  # their immutable source lock. The producer tag cannot supply the stack version.
+  if jq -e 'any(.[]; .name == "stack-refs.json")' <<<"$RELEASE_ASSETS" >/dev/null; then
+    local lock reference digest
+    lock="${COMPOSE_SOURCE_DIR:?}/Tools/release/stack-refs.json"
+    digest="$(jq -er '[.[] | select(.name=="stack-refs.json" and .state=="uploaded" and .size>0)]
+      | select(length==1) | .[0].digest | capture("^sha256:(?<sha>[a-f0-9]{64})$").sha' <<<"$RELEASE_ASSETS")"
+    reference="$(python3 "$RELEASE_TOOL_DIR/runtime_reference.py" "$lock" "$digest")"
+    bash "$RELEASE_TOOL_DIR/fetch-container-runtime-release.sh" "$lock" --check-metadata "$COMPOSE_SOURCE_DIR/Package.resolved"
+    runtime_url="$(jq -er .url <<<"$reference")"
+    runtime_sha="$(jq -er .digest <<<"$reference")"
+    RUNTIME_ASSET="$(jq -er .asset <<<"$reference")"
+    set --
+  else
+    download_release_asset "${RUNTIME_ASSET}"
+    download_release_asset "${RUNTIME_ASSET}.sha256"
+    runtime_sha="$(verify_release_checksum "${RUNTIME_ASSET}")"
+    verify_archive_entry "${RUNTIME_ASSET}" "./bin/container" "runtime"
+    runtime_url="https://github.com/${RELEASE_REPOSITORY}/releases/download/${RELEASE_TAG}/${RUNTIME_ASSET}"
+  fi
 
   python3 "${RELEASE_TOOL_DIR}/update-homebrew-container-formula.py" \
     --formula "${TAP_DIR}/Formula/${CONTAINER_FORMULA}" \
