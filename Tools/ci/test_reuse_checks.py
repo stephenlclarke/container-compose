@@ -212,6 +212,34 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(rc.correction_inputs(paths, "ci", HEAD, MERGED), {"ci", "enhanced", "stock", "link"})
         self.assertFalse(rc.correction_inputs(paths | {b"Makefile"}, "ci", HEAD, MERGED))
 
+    def test_release_edits_require_release_suite_and_verified_ci_receipt(self):
+        paths = {b"Tools/release/release-notes.py", b"Tools/release/test_release_notes.py",
+                 b"Tools/release/verify-current-release-readiness.py",
+                 b"Tools/release/test_verify_current_release_readiness.py"}
+        for changes in (paths, rc.RELEASE_SUITE_ONLY):
+            self.assertEqual(rc.controller_checks(changes), {"stock", "enhanced", "ci"})
+            self.assertEqual(rc.correction_inputs(changes, "ci", HEAD, MERGED),
+                             {"stock", "enhanced", "ci", "link"})
+        for extra in (b"Tools/ci/test_new.py", b"Tools/build/stack.py", b"Makefile",
+                      b"Tools/release/new.py", b".github/workflows/ci.yml", b"Tools/release/stack-refs.json"):
+            self.assertNotIn("ci", rc.controller_checks(paths | {extra}))
+            self.assertNotIn("ci", rc.correction_inputs(paths | {extra}, "ci", HEAD, MERGED))
+
+        self.run_info.update(event="push", head_branch="main", head_sha=BASE,
+                             head_commit=dict(id=BASE, tree_id=TREE))
+        for job in self.jobs.values():
+            job["head_sha"] = BASE
+        for artifact in self.artifacts:
+            artifact["name"] = artifact["name"].replace(TESTED, BASE)
+        for expired in (False, True):
+            self.artifacts[0]["expired"] = expired
+            with patch.object(rc, "api", self.api), patch.object(rc, "changed_paths", return_value=paths), \
+                    patch.object(rc.subprocess, "check_output", return_value=TREE):
+                chosen = rc.select("ci", TESTED, HEAD, [BASE, HEAD], self.folder, False,
+                                   base=BASE, is_pr=True)
+            self.assertEqual("ci" in chosen, not expired)
+            self.assertNotIn("release", chosen)
+
     def test_controller_only_reuse_is_limited_to_runtime_profiles(self):
         self.run_info.update(event="push", head_branch="main", head_sha=BASE,
                              head_commit=dict(id=BASE, tree_id=TREE))
