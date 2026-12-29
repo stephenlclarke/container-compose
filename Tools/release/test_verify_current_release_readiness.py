@@ -141,6 +141,9 @@ class VerifyCurrentReleaseReadinessTests(unittest.TestCase):
         host = json.loads(raw)["components"]["container"]["runtimeRelease"]
         assets = payload["release"]["assets"]
         assets[:] = [item for item in assets if not item["name"].startswith("container-current-")]
+        guest_digest = json.loads(raw)["components"]["containerization"]["guestRuntime"]["archiveSHA256"]
+        guest = next(a for a in assets if a["name"].endswith(".oci.tar"))
+        guest["digest"] = "sha256:" + guest_digest
         assets.append(dict(assets[0], name="stack-refs.json", digest="sha256:" + hashlib.sha256(raw).hexdigest()))
         payload["container_formula"] = (
             f'  url "https://github.com/stephenlclarke/container/releases/download/{host["tag"]}/'
@@ -148,6 +151,14 @@ class VerifyCurrentReleaseReadinessTests(unittest.TestCase):
             f'  sha256 "{host["sha256"]}"\n  version "current.42.{self.sha[:12]}"\n'
         )
         with patch.object(self.module, "github", return_value=raw.decode()):
+            self.verify(payload)
+            guest["digest"] = "sha256:" + "0" * 64
+            with self.assertRaises(self.module.ReadinessError):
+                self.verify(payload)
+            assets.remove(guest)
+            with self.assertRaises(self.module.ReadinessError):
+                self.verify(payload)
+            assets[:] = [a for a in assets if not a["name"].startswith("container-vminit-")]
             self.verify(payload)
             for field in (host["sha256"], host["tag"], "current.42"):
                 with self.subTest(field=field), self.assertRaises(self.module.ReadinessError):

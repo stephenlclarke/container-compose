@@ -413,8 +413,6 @@ jobs:
                             "container-compose-plugin-current-${short_sha}-arm64.tar.gz" \
                             "container-compose-plugin-current-${short_sha}-arm64.tar.gz.sha256" \
                             "stack-refs.json" \
-                            "container-vminit-current-${short_sha}-arm64.oci.tar" \
-                            "container-vminit-current-${short_sha}-arm64.oci.tar.sha256" \
                             "release-highlights-current-${short_sha}.json" \
                             "quality-snapshot-current.svg" \
                             | sort
@@ -596,6 +594,7 @@ jobs:
           sparse-checkout: |
             Tools/release/verify-current-release-readiness.py
             Tools/release/runtime_reference.py
+            Tools/release/verify_guest_release.py
 
       - name: Keep a verified Current package after CI-only changes
         id: keep
@@ -729,40 +728,7 @@ jobs:
 
           authority_root="${RUNNER_TEMP}/current-vminit-preflight"
           mkdir -p "${authority_root}"
-          repo=stephenlclarke/containerization
-          tag="guest-runtime-${containerization_ref}"
-          gh api "repos/$repo/git/ref/tags/$tag" | jq -e --arg ref "$containerization_ref" \
-            '.object.type == "commit" and .object.sha == $ref' >/dev/null
-          gh api "repos/$repo/releases/tags/$tag" > "$authority_root/release.json"
-          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
-            "https://github.com/$repo/releases/download/$tag/guest-runtime.json" \
-            -o "$authority_root/guest-runtime.json"
-          run_id="$(python3 Tools/release/verify_guest_release.py Tools/release/stack-refs.json \
-            "$containerization_ref" "$authority_root" --preflight-release "$authority_root/release.json")"
-          producer="$(jq -er '.build | split("/")[3:5] | join("/")' "$authority_root/guest-runtime.json")"
-          if [[ "$producer" == stephenlclarke/container-compose ]]; then
-            workflow="$producer/.github/workflows/guest-producer.yml"
-            control_sha="$(gh api "repos/$producer/actions/runs/$run_id" | jq -er --arg repo "$producer" '
-              select(.head_repository.full_name == $repo and .head_branch == "main" and
-              .event == "workflow_dispatch" and .path == ".github/workflows/guest-producer.yml" and
-              .status == "completed" and .conclusion == "success") | .head_sha')"
-            gh run view "$run_id" --repo "$producer" --json jobs | jq -e '
-              [.jobs[] | select(.conclusion == "success") | .name] |
-              index("Verify guest source") != null and index("Build and test guest on Linux") != null and
-              index("Test guest source on macOS") != null and index("Verify guest archive") != null' >/dev/null
-            gh attestation verify "$authority_root/guest-runtime.json" --repo "$producer" \
-              --signer-workflow "$workflow" --source-ref refs/heads/main --source-digest "$control_sha" \
-              --deny-self-hosted-runners
-          else
-            gh api "repos/$repo/actions/runs/$run_id" | jq -e --arg ref "$containerization_ref" --arg repo "$repo" '
-              .head_sha == $ref and .head_repository.full_name == $repo and .head_branch == "main" and
-              .event == "push" and .path == ".github/workflows/containerization-build.yml" and
-              .status == "completed" and .conclusion == "success"' >/dev/null
-            gh run view "$run_id" --repo "$repo" --json jobs | jq -e '
-              [.jobs[] | select(.conclusion == "success") | .name] |
-              index("containerization / Build guest initfs") != null and
-              index("containerization / Build and Test repo") != null' >/dev/null
-          fi
+          bash ../release-tools/Tools/release/fetch-guest-release.sh Tools/release/stack-refs.json "$authority_root"
           expected_digest="$(jq -er '.image | split("@")[1]' "$authority_root/guest-runtime.json")"
 
           public_authority=false
@@ -918,7 +884,6 @@ jobs:
       plugin: ${{ steps.lane.outputs.asset }}
       runtime: ${{ steps.runtime-package.outputs.asset }}
       runtime_version: ${{ steps.runtime-package.outputs.version }}
-      guest: ${{ steps.current-init-image.outputs.asset }}
       authority: ${{ steps.authority-bundle.outputs.asset }}
       signed: ${{ steps.seal.outputs.checksums }}
       reused: ${{ steps.recovered-package.outputs.reused }}
@@ -1579,55 +1544,6 @@ jobs:
             printf 'local_asset=%s\n' "$runtime_local_asset"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Materialize exact Current VM-init authority
-        if: needs.resolve-publish-context.outputs.ref_type == 'branch'
-        id: current-init-image
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CONTAINERIZATION_REF: ${{ steps.stack-refs.outputs.containerization_ref }}
-          PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
-        shell: bash
-        working-directory: container-compose
-        run: |
-          set -euo pipefail
-          [[ ${CONTAINERIZATION_REF} =~ ^[0-9a-f]{40}$ ]]
-          authority_root="$(mktemp -d "${RUNNER_TEMP}/current-vminit.XXXXXXXX")"
-          trap 'rm -rf -- "${authority_root}"' EXIT
-          release="https://github.com/stephenlclarke/containerization/releases/download/guest-runtime-${CONTAINERIZATION_REF}"
-          for name in guest-runtime.json vminit.oci.tar; do
-            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-              --retry 3 --output "${authority_root}/${name}" "${release}/${name}"
-          done
-          run_id="$(python3 Tools/release/verify_guest_release.py \
-            Tools/release/stack-refs.json "${CONTAINERIZATION_REF}" "${authority_root}")"
-
-          producer="$(jq -er '.build | split("/")[3:5] | join("/")' "$authority_root/guest-runtime.json")"
-          if [[ "$producer" == stephenlclarke/container-compose ]]; then
-            control_sha="$(gh api "repos/$producer/actions/runs/$run_id" --jq .head_sha)"
-            [[ "$control_sha" =~ ^[0-9a-f]{40}$ ]]
-            gh attestation verify "$authority_root/vminit.oci.tar" --repo "$producer" \
-              --signer-workflow "$producer/.github/workflows/guest-producer.yml" \
-              --source-ref refs/heads/main --source-digest "$control_sha" --deny-self-hosted-runners
-          fi
-
-          asset="container-vminit-current-${PUBLISH_SHA:0:12}-arm64.oci.tar"
-          local_asset="${RUNNER_TEMP}/${asset}"
-          image="$(jq -er .image "${authority_root}/guest-runtime.json")"
-          mv "${authority_root}/vminit.oci.tar" "${local_asset}"
-          Tools/release/validate-oci-image-layout.py \
-            --expected-digest "${image##*@}" \
-            "${local_asset}" \
-            vminit:container-compose \
-            "ghcr.io/stephenlclarke/containerization/vminit:${CONTAINERIZATION_REF}"
-          python3 Tools/release/write-sha256-sidecar.py "${local_asset}"
-          sha256="$(awk '{print $1}' "${local_asset}.sha256")"
-          {
-            printf 'asset=%s\n' "${asset}"
-            printf 'local_asset=%s\n' "${local_asset}"
-            printf 'sha256=%s\n' "${sha256}"
-            printf 'containerization_run_id=%s\n' "${run_id}"
-          } >> "$GITHUB_OUTPUT"
-
       # The signed runtime and guest use the same revisions as the SDK lock.
       # Sibling checkouts verify provenance and never override the SDK.
       - name: Set up Go
@@ -1718,15 +1634,17 @@ jobs:
         id: seal
         env:
           ASSET: ${{ steps.lane.outputs.asset }}
-          AUX: ${{ steps.current-init-image.outputs.asset || steps.authority-bundle.outputs.asset }}
+          AUX: ${{ steps.authority-bundle.outputs.asset }}
+          REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          : "${ASSET:?}" "${AUX:?}"
+          files=("${ASSET:?}" "$ASSET.sha256")
+          if [[ "$REF_TYPE" == tag ]]; then files+=("${AUX:?}" "$AUX.sha256"); fi
           {
             echo 'checksums<<END'
-            shasum -a 256 "$ASSET" "$AUX" "$ASSET.sha256" "$AUX.sha256"
+            shasum -a 256 "${files[@]}"
             echo END
           } >> "$GITHUB_OUTPUT"
 
@@ -1740,16 +1658,6 @@ jobs:
           path: |
             ${{ runner.temp }}/${{ steps.lane.outputs.asset }}
             ${{ runner.temp }}/${{ steps.lane.outputs.asset }}.sha256
-
-      - name: Upload exact Current VM-init workflow artifact
-        if: needs.resolve-publish-context.outputs.ref_type == 'branch'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          overwrite: true
-          name: ${{ steps.current-init-image.outputs.asset }}
-          path: |
-            ${{ steps.current-init-image.outputs.local_asset }}
-            ${{ steps.current-init-image.outputs.local_asset }}.sha256
 
       - name: Upload stable authority and checksum
         if: needs.resolve-publish-context.outputs.ref_type == 'tag'
@@ -1780,14 +1688,17 @@ jobs:
         env:
           CHECKSUMS: ${{ needs.package.outputs.signed }}
           PLUGIN: ${{ needs.package.outputs.plugin }}
-          AUX: ${{ needs.package.outputs.guest || needs.package.outputs.authority }}
+          AUX: ${{ needs.package.outputs.authority }}
+          REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/sealed"
-          [[ "$(wc -l <<< "$CHECKSUMS")" == 4 ]]
+          files=("${PLUGIN:?}")
+          if [[ "$REF_TYPE" == tag ]]; then files+=("${AUX:?}"); fi
+          [[ "$(wc -l <<< "$CHECKSUMS")" -eq $((2 * ${#files[@]})) ]]
           shasum -a 256 -c - <<< "$CHECKSUMS"
-          for file in "$PLUGIN" "$AUX"; do
+          for file in "${files[@]}"; do
             [[ "$file" =~ ^[a-zA-Z0-9._-]+$ ]]
             shasum -a 256 -c "$file.sha256"
             mv "$file" "$file.sha256" "$RUNNER_TEMP/"
@@ -1799,12 +1710,6 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/${{ needs.package.outputs.plugin }}
-
-      - name: Attest exact Current VM-init authority
-        if: needs.resolve-publish-context.outputs.ref_type == 'branch'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/${{ needs.package.outputs.guest }}
 
       - name: Attest stable release authority
         if: needs.resolve-publish-context.outputs.ref_type == 'tag'
@@ -2015,12 +1920,6 @@ jobs:
             printf '%s\n%s\n' \
               "${{ runner.temp }}/${{ needs.package.outputs.authority }}" \
               "${{ runner.temp }}/${{ needs.package.outputs.authority }}.sha256" \
-              >> "${extra_assets}"
-          fi
-          if [[ "${PUBLISH_REF_TYPE}" == "branch" ]]; then
-            printf '%s\n%s\n' \
-              "${{ runner.temp }}/${{ needs.package.outputs.guest }}" \
-              "${{ runner.temp }}/${{ needs.package.outputs.guest }}.sha256" \
               >> "${extra_assets}"
           fi
           git fetch --force --tags origin
@@ -2242,7 +2141,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PUBLISH_REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
           ASSET: ${{ needs.package.outputs.plugin }}
-          CURRENT_INIT_ASSET: ${{ needs.package.outputs.guest }}
           HIGHLIGHTS_ASSET: ${{ needs.package.outputs.highlights_asset }}
           QUALITY_SNAPSHOT_ASSET: ${{ needs.package.outputs.quality_snapshot_asset }}
         shell: bash
@@ -2265,8 +2163,6 @@ jobs:
               --current-asset "${ASSET}" \
               --current-asset "${ASSET}.sha256" \
               --current-asset "stack-refs.json" \
-              --current-asset "${CURRENT_INIT_ASSET}" \
-              --current-asset "${CURRENT_INIT_ASSET}.sha256" \
               --current-asset "${HIGHLIGHTS_ASSET}" \
               --current-asset "${QUALITY_SNAPSHOT_ASSET}"
             )
@@ -2284,7 +2180,6 @@ jobs:
           RELEASE_PRERELEASE: ${{ needs.package.outputs.release_prerelease }}
           UPDATE_TAP: ${{ needs.package.outputs.update_tap }}
           ASSET: ${{ needs.package.outputs.plugin }}
-          CURRENT_INIT_LOCAL_ASSET: ${{ runner.temp }}/${{ needs.package.outputs.guest }}
           AUTHORITY_LOCAL_ASSET: ${{ runner.temp }}/${{ needs.package.outputs.authority }}
           HIGHLIGHTS_ASSET: ${{ needs.package.outputs.highlights_asset }}
           QUALITY_SNAPSHOT_ASSET: ${{ needs.package.outputs.quality_snapshot_asset }}
@@ -2378,10 +2273,7 @@ jobs:
           add_asset "container-compose/Tools/release/stack-refs.json"
           add_asset "${RUNNER_TEMP}/${HIGHLIGHTS_ASSET}"
           add_asset "${RUNNER_TEMP}/${QUALITY_SNAPSHOT_ASSET}"
-          if [[ "${PUBLISH_REF_TYPE}" == "branch" ]]; then
-            add_asset "${CURRENT_INIT_LOCAL_ASSET}"
-            add_asset "${CURRENT_INIT_LOCAL_ASSET}.sha256"
-          else
+          if [[ "${PUBLISH_REF_TYPE}" == "tag" ]]; then
             add_asset "${AUTHORITY_LOCAL_ASSET}"
             add_asset "${AUTHORITY_LOCAL_ASSET}.sha256"
           fi

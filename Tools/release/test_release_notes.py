@@ -274,6 +274,10 @@ class ReleaseNotesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
             self.init_repo(repo)
+            lock = repo / "Tools/release/stack-refs.json"
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            lock.write_bytes(Path(__file__).with_name("stack-refs.json").read_bytes())
+            self.commit(repo, "test: pin guest")
             head = self.git(repo, "rev-parse", "HEAD")
 
             notes = module.render_release_notes(
@@ -292,6 +296,8 @@ class ReleaseNotesTests(unittest.TestCase):
 
             self.assertIn("Current evidence.", notes)
             self.assertIn("stack-refs.json", notes)
+            self.assertIn("containerization/releases/download/guest-runtime-", notes)
+            self.assertIn("/vminit.oci.tar", notes)
             self.assertIn("https://github.com/stephenlclarke/container/releases/download/"
                           "homebrew-main-395-7e878c6c25e1/container-homebrew-main-release-arm64.tar.gz", notes)
             self.assertNotIn("Both formulae download", notes)

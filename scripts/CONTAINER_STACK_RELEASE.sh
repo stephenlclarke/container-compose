@@ -814,32 +814,22 @@ cleanup_current_init_image_authority() {
   CURRENT_INIT_IMAGE_AUTHORITY_ROOT=""
 }
 
-# Resolve the exact Current guest authority before any release preparation or
-# expensive validation. A caller-supplied archive remains supported for
-# offline/recovery use, but it must carry both exact required references. The
-# normal path downloads a checksum-paired, attested asset whose name and
-# Current tag are bound to the validated source.
+# Reuse the pinned producer archive across local release retries. The signed
+# gate still binds the bytes used by the local runtime to the candidate.
 prepare_stable_init_image_authority() {
   local path repo current_commit current_tag remote_current_before remote_current_after
   local source_ref="${1:-}" containerization_reference archive asset root
-  local cache_root cache_asset cache_sidecar stage downloaded_asset digest
+  local cache_root cache_asset cache_sidecar stage downloaded_asset digest lock_json guest_digest
   path="$(repo_path "${COMPOSE_REPO}")"
   repo="$(github_repo "${COMPOSE_REPO}")"
-  if [[ -n "${source_ref}" ]]; then
-    containerization_reference="$(git -C "${path}" show \
-      "${source_ref}:Tools/release/stack-refs.json" | python3 -c \
-      'import json, sys; print(json.load(sys.stdin)["components"]["containerization"]["ref"])')"
+  if [[ -n "$source_ref" ]]; then
+    lock_json=$(git -C "$path" show "$source_ref:Tools/release/stack-refs.json")
   else
-    containerization_reference="$(python3 - "${path}/Tools/release/stack-refs.json" <<'PY'
-import json
-from pathlib import Path
-import sys
-
-manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-print(manifest["components"]["containerization"]["ref"])
-PY
-)"
+    lock_json=$(cat "$path/Tools/release/stack-refs.json")
   fi
+  containerization_reference=$(jq -er '.components.containerization.ref' <<<"$lock_json")
+  guest_digest=$(jq -er '.components.containerization | if has("guestRuntime") then
+      (.guestRuntime.archiveSHA256 | select(test("^[0-9a-f]{64}$"))) else "" end' <<<"$lock_json")
   if [[ ! "${containerization_reference}" =~ ^[0-9a-f]{40}$ ]]; then
     printf 'stable VM-init authority requires an exact Containerization ref: %s\n' \
       "${containerization_reference:-missing}" >&2
@@ -855,8 +845,24 @@ PY
     fi
     archive="$(cd "$(dirname "${archive}")" && pwd -P)/$(basename "${archive}")"
   elif [[ "${EXECUTE}" != "1" ]]; then
-    printf 'would download and attest the exact Current VM-init authority\n'
+    printf 'would verify the pinned VM-init archive\n'
     return 0
+  elif [[ -n "$guest_digest" ]]; then
+    cache_root="$RELEASE_INIT_AUTHORITY_CACHE_ROOT/producer/$guest_digest"
+    archive="$cache_root/vminit.oci.tar"
+    if [[ ! -e "$cache_root" && ! -L "$cache_root" ]]; then
+      mkdir -p -m 700 "$RELEASE_INIT_AUTHORITY_CACHE_ROOT/producer"
+      stage=$(mktemp -d "$RELEASE_INIT_AUTHORITY_CACHE_ROOT/producer/.$guest_digest.XXXXXX")
+      printf '%s\n' "$lock_json" > "$stage/stack-refs.json"
+      bash "$SELF_DIRECTORY/../Tools/release/fetch-guest-release.sh" "$stage/stack-refs.json" "$stage" || return 1
+      chmod a-w "$stage/"*
+      mv "$stage" "$cache_root"
+    else
+      [[ -d "$cache_root" && ! -L "$cache_root" && -f "$archive" && ! -L "$archive" &&
+         -f "$cache_root/guest-runtime.json" && ! -L "$cache_root/guest-runtime.json" ]] || return 1
+      python3 "$SELF_DIRECTORY/../Tools/release/verify_guest_release.py" \
+        <(printf '%s\n' "$lock_json") "$containerization_reference" "$cache_root" >/dev/null || return 1
+    fi
   else
     need_command gh
     mkdir -p "${RELEASE_INIT_AUTHORITY_CACHE_ROOT}"
@@ -974,6 +980,10 @@ PY
     archive="${root}/${cache_asset}"
   fi
 
+  if [[ -n "${CONTAINER_RUNTIME_INIT_IMAGE_ARCHIVE:-}" && -n "$guest_digest" && "$(shasum -a 256 "$archive" | awk '{print $1}')" != "$guest_digest" ]]; then
+    printf 'VM-init archive does not match the reviewed guest digest\n' >&2
+    return 1
+  fi
   "${OCI_IMAGE_LAYOUT_VALIDATOR}" "${archive}" \
     vminit:container-compose \
     "ghcr.io/stephenlclarke/containerization/vminit:${containerization_reference}"
@@ -5468,27 +5478,20 @@ import sys
 
 manifest = Path(sys.argv[1])
 manifest.parent.mkdir(parents=True, exist_ok=True)
-data = {
-    "schemaVersion": 1,
-    "components": {
-        "container-builder-shim": {
-            "repository": "stephenlclarke/container-builder-shim",
-            "ref": sys.argv[2],
-            "image": {
-                "repository": sys.argv[3],
-                "tag": sys.argv[4],
-                "digest": sys.argv[5],
-            },
-        },
-        "containerization": {
-            "repository": "stephenlclarke/containerization",
-            "ref": sys.argv[6],
-        },
-        "container": {
-            "repository": "stephenlclarke/container",
-            "ref": sys.argv[7],
-        },
-    },
+data = json.loads(manifest.read_bytes())
+components = data["components"]
+# A source change needs a newly reviewed release pin. Never carry hashes
+# forward to a different revision or erase the lock on a version bump.
+for key, ref, pin in (("containerization", sys.argv[6], "guestRuntime"),
+                      ("container", sys.argv[7], "runtimeRelease")):
+    component = components[key]
+    if (component["repository"] != "stephenlclarke/" + key or component["ref"] != ref
+            or not component.get(pin)):
+        raise SystemExit(f"Publish and pin the matched {key} release before promotion")
+components["container-builder-shim"] = {
+    "repository": "stephenlclarke/container-builder-shim",
+    "ref": sys.argv[2],
+    "image": {"repository": sys.argv[3], "tag": sys.argv[4], "digest": sys.argv[5]},
 }
 manifest.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
@@ -6738,13 +6741,13 @@ verify_compose_stable_package() {
   fi
 
   init_asset="container-vminit-arm64.oci.tar"
-  if ! grep -Fxq "${init_asset}" <<<"${asset_names}"; then
-    printf 'release %s is missing asset %s\n' "${version}" "${init_asset}" >&2
-    exit 1
-  fi
-  if ! grep -Fxq "${init_asset}.sha256" <<<"${asset_names}"; then
-    printf 'release %s is missing asset %s.sha256\n' "${version}" "${init_asset}" >&2
-    exit 1
+  local guest_inputs=() guest_retained=()
+  if ! grep -Fxq stack-refs.json <<<"$asset_names"; then
+    for required_asset in "$init_asset" "$init_asset.sha256"; do
+      grep -Fxq "$required_asset" <<<"$asset_names" || return 1
+      guest_inputs+=(--pattern "$required_asset")
+      guest_retained+=(--asset "$tmp/$required_asset")
+    done
   fi
   highlights_asset=release-highlights.json
   quality_asset=quality-snapshot.svg
@@ -6761,8 +6764,7 @@ verify_compose_stable_package() {
     --pattern "${asset}" \
     --pattern "${asset}.sha256" \
     "${runtime_inputs[@]}" \
-    --pattern "${init_asset}" \
-    --pattern "${init_asset}.sha256" \
+    "${guest_inputs[@]}" \
     --pattern "${highlights_asset}" \
     --pattern "${quality_asset}" \
     --dir "${tmp}"
@@ -6775,6 +6777,11 @@ verify_compose_stable_package() {
   fi
   if [[ -f "$tmp/stack-refs.json" ]]; then
     bash "$SELF_DIRECTORY/../Tools/release/materialize-linked-runtime.sh" "$(repo_path "$COMPOSE_REPO")" "$version" "$tmp"
+    # The runtime helper compared this lock with the source tag.
+    [[ $(jq -er '.components.containerization.guestRuntime.archiveSHA256' "$tmp/stack-refs.json") == "$expected_init_digest" ]] || return 1
+    bash "$SELF_DIRECTORY/../Tools/release/fetch-guest-release.sh" "$tmp/stack-refs.json" "$tmp" || return 1
+    mv "$tmp/vminit.oci.tar" "$tmp/$init_asset"
+    printf '%s  %s\n' "$expected_init_digest" "$init_asset" > "$tmp/$init_asset.sha256"
   fi
   runtime_asset_sha="$(shasum -a 256 "${tmp}/${runtime_asset}" | awk '{print $1}')"
   runtime_checksum_sha="$(awk '{print $1}' "${tmp}/${runtime_asset}.sha256")"
@@ -6825,7 +6832,7 @@ verify_compose_stable_package() {
     --root "${RELEASE_RETAINED_ROOT}" --version "${version}" \
     --asset "${tmp}/${asset}" --asset "${tmp}/${asset}.sha256" \
     "${runtime_retained[@]}" \
-    --asset "${tmp}/${init_asset}" --asset "${tmp}/${init_asset}.sha256" \
+    "${guest_retained[@]}" \
     --asset "${tmp}/${highlights_asset}" --asset "${tmp}/${quality_asset}"
 
   if [[ "${promote_default_lane}" != "true" ]]; then
@@ -6885,7 +6892,13 @@ complete_compose_stable_workflow() {
   local authority_record authority_object authority_init_digest
   authority_record="$(ensure_published_stable_recovery_authority "${version}")"
   IFS=$'\t' read -r authority_object authority_init_digest <<<"${authority_record}"
-  publish_stable_init_image_asset "${version}" "${authority_init_digest}"
+  local assets
+  assets=$(github_cli release view "$version" --repo "$(github_repo "$COMPOSE_REPO")" \
+    --json assets --jq '.assets[].name') || return 1
+  if ! grep -Fxq stack-refs.json <<<"$assets"; then
+    grep -Fxq container-release-arm64.tar.gz <<<"$assets" || return 1
+    publish_stable_init_image_asset "${version}" "${authority_init_digest}"
+  fi
   verify_compose_stable_package \
     "${version}" "${promote_default_lane}" \
     "${stable_formula_identities_before}" "${authority_init_digest}"
@@ -7551,15 +7564,8 @@ resume_stable_release() {
       fi
       print_stable_release_point "${version}" "verified recovery from immutable release assets"
     else
-      authority_record="$(ensure_published_stable_recovery_authority "${version}")"
-      IFS=$'\t' read -r authority_object authority_init_digest <<<"${authority_record}"
       stable_formula_identities_before="$(homebrew_stable_formula_identities)"
-      publish_stable_init_image_asset "${version}" "${authority_init_digest}"
-      verify_compose_stable_package \
-        "${version}" "false" \
-        "${stable_formula_identities_before}" "${authority_init_digest}"
-      require_stable_init_image_authority_unchanged \
-        "${version}" "${authority_object}" "${authority_init_digest}"
+      complete_compose_stable_workflow "$version" false "$stable_formula_identities_before"
       print_stable_release_point "${version}" "maintenance backfill asset recovery"
     fi
     return 0
