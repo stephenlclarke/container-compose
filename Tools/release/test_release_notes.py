@@ -284,10 +284,17 @@ class ReleaseNotesTests(unittest.TestCase):
                 asset="container-compose-plugin-current-arm64.tar.gz",
                 asset_sha="abc123",
                 quality_snapshot="## Quality Snapshot\n\nCurrent evidence.",
+                runtime_tag="homebrew-main-395-7e878c6c25e1",
+                runtime_asset="container-homebrew-main-release-arm64.tar.gz",
+                runtime_asset_sha="a" * 64,
                 head_ref="HEAD",
             )
 
             self.assertIn("Current evidence.", notes)
+            self.assertIn("stack-refs.json", notes)
+            self.assertIn("https://github.com/stephenlclarke/container/releases/download/"
+                          "homebrew-main-395-7e878c6c25e1/container-homebrew-main-release-arm64.tar.gz", notes)
+            self.assertNotIn("Both formulae download", notes)
             self.assertLess(notes.index("## Quality Snapshot"), notes.index("## Summary"))
 
     def test_release_note_trailers_render_user_facing_highlights(self) -> None:

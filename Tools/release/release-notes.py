@@ -923,7 +923,9 @@ def render_release_notes(
         lines.extend(
             [
                 "- The current build atomically updates `stephenlclarke/tap/container-compose-current` and `stephenlclarke/tap/container-current`.",
-                "- Both formulae download the exact matched assets from this content-addressed immutable prerelease.",
+                ("- The Compose formula downloads the plug-in here. The Container formula uses the signed "
+                 "archive from the Container fork pinned in `stack-refs.json`."
+                 if runtime_tag else "- The formula pair uses the exact matched archives for this build."),
                 "- It never changes the stable formula pair.",
             ]
         )
@@ -958,7 +960,7 @@ def render_release_notes(
             "- Stable release objects, notes, and source tags are retained as history.",
             "- Only the newest published stable release and newest `current-<sha>` prerelease are tap-backed installations.",
             "- Superseded immutable Current releases and source tags remain content-addressed history; mutable legacy prereleases may be retired.",
-            "- Superseded stable releases lose binary assets and gain exact source-build instructions on this page.",
+            "- Keep the original Container download available while any Compose release references it.",
             "",
             "## Validation",
             "",

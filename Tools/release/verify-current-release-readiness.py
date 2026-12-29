@@ -214,6 +214,9 @@ def same_package(compare: dict[str, Any], previous: str, head: str) -> bool:
         ".github/workflows/quality.yml", ".github/workflows/container-runtime-admission.yml",
         ".github/workflows/prebuilt-binaries.yml", "Tools/ci/reuse_checks.py",
         "Tools/ci/test_family_checks.py", "Tools/ci/test_reuse_checks.py",
+        # Notes are rendered after signing. Keep the previous public tag and
+        # its notes unchanged until a new product or packaging input changes.
+        "Tools/release/release-notes.py", "Tools/release/test_release_notes.py",
         "Tools/release/container-compose.rb.in",
         "Tools/release/test_update_homebrew_formula.py",
         "Tools/release/test_update_homebrew_container_formula.py",

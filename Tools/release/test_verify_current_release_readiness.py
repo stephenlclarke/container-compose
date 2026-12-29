@@ -126,6 +126,7 @@ class VerifyCurrentReleaseReadinessTests(unittest.TestCase):
             self.assertFalse(self.module.same_package(dict(compare, **change), self.sha, head))
         for path in (".github/workflows/ci.yml", ".github/workflows/guest-producer.yml",
                      ".github/workflows/codeql.yml", ".github/workflows/docs.yml",
+                     "Tools/release/release-notes.py", "Tools/release/test_release_notes.py",
                      "Tools/ci/test_release_stage_git_history.py"):
             item = dict(filename=path, status="modified")
             self.assertTrue(self.module.same_package(dict(compare, files=[item]), self.sha, head))
