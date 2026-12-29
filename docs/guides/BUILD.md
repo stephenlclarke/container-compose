@@ -638,7 +638,7 @@ their live engines. The release helper no longer accepts
 
 There are two package lanes, with no manual asset copying:
 
-- Every push to `main`, including documentation and workflow-control changes, runs full runtime validation and is eligible to publish one immutable, content-addressed `current-<full-sha>` GitHub prerelease named **Current build** while Container and the builder shim match their forks’ `main` branches. The published Container lock fixes the Containerization and Engine API revisions. The guest must match its attested `guest-runtime-<full-sha>` tag even if Containerization development has moved on. Publication requires exact-revision CI and SonarQube authority, rebuilds the package for that repository revision, and atomically updates the opt-in `container-current` / `container-compose-current` Homebrew pair. The workflow rejects a revision already superseded when its pre-publication freshness check runs and verifies the exact published closure again after publication. If a checked branch or guest tag changes during the final tap-and-release window, that closing check fails visibly and the later exact-main run replaces the temporarily installable candidate with the newest coherent stack.
+- A validated push to `main` can publish one immutable, content-addressed `current-<full-sha>` GitHub prerelease named **Current build** while Container and the builder shim match their forks’ `main` branches. The published Container lock fixes the Containerization and Engine API revisions. The guest must match its attested `guest-runtime-<full-sha>` tag even if Containerization development has moved on. Publication requires exact-revision CI and SonarQube authority, checks whether the verified package can be reused, and atomically updates the opt-in `container-current` / `container-compose-current` Homebrew pair. The workflow rejects a revision already superseded when its pre-publication freshness check runs and verifies the exact published closure again after publication. If a checked branch or guest tag changes during the final tap-and-release window, that closing check fails visibly and the later exact-main run replaces the temporarily installable candidate with the newest coherent stack.
 - A semantic release is an immutable `x.y.z` tag and becomes Homebrew's default `container` / `container-compose` pair.
 
 Each generated `current-<full-sha>` tag is an unsigned lightweight identity
@@ -725,9 +725,8 @@ make release-recovery-plan VERSION=0.15.0
 
 Do not copy, rename, or edit a published GitHub **Current build** prerelease.
 It is an installable view of green `main`, not a stable release candidate asset.
-Promotion always rebuilds the exact tagged source into immutable stable assets,
-which is what keeps the semantic version, runtime pin, checksums, Homebrew
-formulae, and release notes deterministic. Current finalization only verifies
+Promotion verifies the signed Current binaries against the exact stable source
+and packages them with the stable version and release evidence. Current finalization only verifies
 the already-published exact-SHA closure after the matching Homebrew formulae
 update. A failed publication leaves the prior formula-selected Current release
 available and the candidate draft or immutable release recoverable by identity.
@@ -976,10 +975,14 @@ pins its tag and commit in `Tools/release/documentation-refs.json`. It stops if 
 newest published K8s release lacks an uploaded ARM64 plugin or its checksum. It
 does not silently select an older release.
 
-For a Current VM-init package, pin the Containerization fork commit in `Tools/release/stack-refs.json`. In that component's `guestRuntime` object, record `manifestSHA256` for `guest-runtime.json` and `archiveSHA256` for `vminit.oci.tar` from its verified `guest-runtime-<full-commit>` GitHub Release. Packaging verifies both files, the producer identity, and that both image names resolve to the published registry digest. It stages the original archive unchanged. A missing release or pin stops packaging; it does not repack a filesystem, use an expiring Actions artifact or build from source.
+For a Current VM-init package, pin the Containerization fork commit in `Tools/release/stack-refs.json`. In that component's `guestRuntime` object, record `manifestSHA256` for `guest-runtime.json` and `archiveSHA256` for `vminit.oci.tar` from its verified `guest-runtime-<full-commit>` GitHub Release. Packaging verifies both files, the producer identity, and that both image names resolve to the published registry digest. Current and stable use the original Containerization download. Keep the immutable producer release available for all releases that reference it. The release notes link to the OCI archive. The lock supplies both digests. Older self-contained releases retain their original downloads. A missing release or pin stops packaging; it does not repack a filesystem, use an expiring Actions artifact or build from source.
 The Compose `Build verified Containerization guest` workflow can qualify the guest when the Containerization fork cannot schedule Actions. Dispatch it with the full guest SHA and publication disabled to test a candidate. Publication requires the workflow on Compose `main` and the exact Containerization `main` commit. Linux builds and checks the rootfs, macOS runs tests and SonarCloud checks, and the final job verifies the exported OCI archive against the Linux rootfs. The publisher attests the manifest and archive and reads back the staged release before promotion. Compose verifies both attestations for this producer as well as the original source, registry digest and reviewed asset hashes.
 
-Before a build, preflight checks the published filesystem, manifest, image and checksum entries. It verifies the small manifest against its pin, confirms that the guest and macOS jobs passed on that commit, and compares the public registry tag with the manifest digest. The full OCI download and byte check happen during staging.
+Before a build, preflight checks the published filesystem, manifest, image and checksum entries. It verifies the small manifest against its pin, confirms that the guest and macOS jobs passed on that commit, and compares the public registry tag with the manifest digest. Current preflight verifies the OCI archive before the Mac job starts. Local promotion checks the retained guest against the lock on each retry. Stable publication checks the signed gate digest.
+
+The draft publisher uploads up to two missing files at once. It downloads and verifies two files at a time, waits for both transfers on error and checks the complete draft inventory and digests before publication. A retry checks existing bytes before uploading missing files.
+
+For known release-only changes, CI reuses the independent CI tooling suite when a trusted run proves it passed. Changes to the release tools still run the release suite. A missing receipt, an unknown input or a changed CI test requires fresh validation.
 
 Build the release archive consumed by Homebrew and the install guide:
 

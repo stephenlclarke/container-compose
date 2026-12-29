@@ -27,6 +27,23 @@ cat > "${temporary_directory}/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# A sequential implementation times out at this barrier. Exercise each phase
+# separately and check the parent drains the other worker after a failure.
+if [[ "${BARRIER_PHASE:-}" == "$2" && "$1" == release ]]; then
+  touch "$MOCK_GH_CALLS.$2.$$"
+  for attempt in {1..100}; do
+    workers=("$MOCK_GH_CALLS.$2."*)
+    if (( ${#workers[@]} == 2 )); then break; fi
+    sleep 0.03
+  done
+  (( ${#workers[@]} == 2 )) || exit 31
+  if [[ "${FAIL_TRANSFER:-}" == true ]]; then
+    if [[ "$*" == *".sha256"* ]]; then exit 32; fi
+    sleep 0.1
+    touch "$MOCK_GH_CALLS.drained"
+  fi
+fi
+
 if [[ "$1" == "api" ]]; then
   if [[ " $* " == *" --silent "* ]]; then
     printf 'release lookup must preserve the response body\n' >&2
@@ -559,4 +576,16 @@ for lane in tag branch; do
   if grep -Eq 'release upload .*container-(release|current-[0-9a-f]+)-arm64[.]tar[.]gz' "$calls"; then
     exit 1
   fi
+done
+
+for phase in upload download; do
+  calls="$temporary_directory/parallel-$phase.calls"
+  BARRIER_PHASE="$phase" run_publisher branch missing "$calls" "" stage
+  [[ -f "$calls.published" ]]
+  calls="$temporary_directory/failed-$phase.calls"
+  if BARRIER_PHASE="$phase" FAIL_TRANSFER=true run_publisher branch missing "$calls" "" stage; then
+    printf 'failed %s unexpectedly published\n' "$phase" >&2
+    exit 1
+  fi
+  [[ -f "$calls.drained" && ! -e "$calls.published" ]]
 done

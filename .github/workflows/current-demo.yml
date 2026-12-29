@@ -115,6 +115,7 @@ jobs:
     timeout-minutes: 50
     permissions:
       attestations: read
+      actions: read
       contents: read
     steps:
       - name: Checkout exact Current source
@@ -157,7 +158,7 @@ jobs:
           short_sha="${PUBLISH_SHA:0:12}"
           plugin_asset="container-compose-plugin-current-${short_sha}-arm64.tar.gz"
           runtime_asset="container-homebrew-main-release-arm64.tar.gz"
-          init_asset="container-vminit-current-${short_sha}-arm64.oci.tar"
+          init_asset=vminit.oci.tar
           download_root="${RUNNER_TEMP}/container-compose-current-demo-downloads"
           rm -rf -- "${download_root}"
           mkdir -p "${download_root}"
@@ -166,13 +167,10 @@ jobs:
             --dir "${download_root}" \
             --pattern "${plugin_asset}" \
             --pattern "${plugin_asset}.sha256" \
-            --pattern stack-refs.json \
-            --pattern "${init_asset}" \
-            --pattern "${init_asset}.sha256"
+            --pattern stack-refs.json
           (
             cd "${download_root}"
             shasum -a 256 -c "${plugin_asset}.sha256"
-            shasum -a 256 -c "${init_asset}.sha256"
           )
           cmp Tools/release/stack-refs.json "$download_root/stack-refs.json"
           CONTAINER_ARCHIVE_CACHE="$HOME/Library/Caches/container-compose/runtime" \
@@ -180,14 +178,13 @@ jobs:
               "$download_root/$runtime_asset" Package.resolved
           Tools/release/verify-developer-id-archive.sh "${download_root}/${plugin_asset}"
           Tools/release/verify-developer-id-archive.sh "${download_root}/${runtime_asset}"
-          gh attestation verify "${download_root}/${init_asset}" \
-            --repo "${GITHUB_REPOSITORY}"
+          bash Tools/release/fetch-guest-release.sh "$download_root/stack-refs.json" "$download_root"
           {
             printf 'PLUGIN_ARCHIVE=%s\n' "${download_root}/${plugin_asset}"
             printf 'RUNTIME_ARCHIVE=%s\n' "${download_root}/${runtime_asset}"
             printf 'DEMO_INIT_IMAGE_ARCHIVE=%s\n' "${download_root}/${init_asset}"
             printf 'DEMO_INIT_IMAGE_ARCHIVE_SHA256=%s\n' \
-              "$(awk '{print $1}' "${download_root}/${init_asset}.sha256")"
+              "$(jq -er '.components.containerization.guestRuntime.archiveSHA256' "$download_root/stack-refs.json")"
           } >> "${GITHUB_ENV}"
 
       - name: Validate Current demo init-image authority

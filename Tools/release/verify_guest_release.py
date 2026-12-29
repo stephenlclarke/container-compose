@@ -38,6 +38,10 @@ def file_digest(path: Path) -> str:
 
 def guest_pins(stack_refs: Path, ref: str) -> dict[str, str]:
     component = json.loads(stack_refs.read_bytes())["components"]["containerization"]
+    return component_pins(component, ref)
+
+
+def component_pins(component: dict, ref: str) -> dict[str, str]:
     if (
         re.fullmatch(r"[0-9a-f]{40}", ref) is None
         or component["repository"] != REPOSITORY
@@ -82,7 +86,7 @@ def preflight(stack_refs: Path, ref: str, directory: Path, metadata: Path) -> st
     """Check published assets before builds; staging still hashes the full archive."""
     pins = guest_pins(stack_refs, ref)
     release = json.loads(metadata.read_bytes())
-    if (release["tag_name"] != f"guest-runtime-{ref}" or release["draft"] is not False
+    if (release.get("immutable") is not True or release["tag_name"] != f"guest-runtime-{ref}" or release["draft"] is not False
             or release["prerelease"] is not True or not release["published_at"]):
         raise ValueError("expected a published commit-specific guest prerelease")
     expected = {

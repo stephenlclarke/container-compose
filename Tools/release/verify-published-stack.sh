@@ -35,8 +35,15 @@ jq -e --arg lock "sha256:$lock_digest" --arg guest "sha256:$guest" --arg host "s
     (.assets | all(.state == "uploaded" and .size > 0)) and
     (.assets | if any(.name == "stack-refs.json") then any(.name == "stack-refs.json" and .digest == $lock)
         else any(.name == ("container-current-"+$short+"-arm64.tar.gz") and .digest == $host) end) and
-    (.assets | any(.name == ("container-vminit-current-"+$short+"-arm64.oci.tar") and .digest == $guest))
+    (.assets | if any(.name | startswith("container-vminit-")) then
+        any(.name == ("container-vminit-current-"+$short+"-arm64.oci.tar") and .digest == $guest)
+        else any(.name == "stack-refs.json" and .digest == $lock) end)
 ' "$temp/release" >/dev/null
+
+if jq -e 'any(.assets[]; .name == "stack-refs.json")' "$temp/release" >/dev/null; then
+    mkdir "$temp/guest"
+    bash Tools/release/fetch-guest-release.sh "$lock" "$temp/guest" --metadata
+fi
 
 builder=$(jq -er '.components["container-builder-shim"].ref' "$lock")
 image=$(jq -er '.components["container-builder-shim"].image.tag' "$lock")

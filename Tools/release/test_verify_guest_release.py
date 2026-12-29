@@ -69,14 +69,14 @@ class GuestReleaseTests(unittest.TestCase):
                            "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
         for name in ("initfs.ext4", "init.rootfs.tar.gz", "SHA256SUMS"):
             assets.append({"name": name, "state": "uploaded", "size": 1, "digest": "sha256:" + "c" * 64})
-        release = {"tag_name": f"guest-runtime-{self.ref}", "draft": False, "prerelease": True,
+        release = {"immutable": True, "tag_name": f"guest-runtime-{self.ref}", "draft": False, "prerelease": True,
                    "published_at": "2026-12-01T00:00:00Z", "assets": assets}
         metadata = self.root / "release.json"
         metadata.write_text(json.dumps(release))
         self.archive.unlink()
         self.assertEqual(preflight(self.stack, self.ref, self.root, metadata), "123")
         for change in (
-            {"draft": True}, {"published_at": None}, {"prerelease": False}, {"tag_name": "latest"},
+            {"immutable": False}, {"draft": True}, {"published_at": None}, {"prerelease": False}, {"tag_name": "latest"},
             {"assets": assets[:1]}, {"assets": assets[:2]}, {"assets": assets + [assets[0]]},
             {"assets": [assets[0], {**assets[1], "digest": "sha256:" + "0" * 64}, *assets[2:]]},
             {"assets": [{**assets[0], "size": 0}, *assets[1:]]},

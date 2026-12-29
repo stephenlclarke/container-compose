@@ -129,6 +129,11 @@ def verify(payload: dict[str, Any], *, repository: str, tag: str, sha: str) -> s
     direct = "stack-refs.json" in assets
     if direct:
         expected = tuple(sorted([name for name in expected if not name.startswith("container-current-")] + ["stack-refs.json"]))
+    # A linked Current may still carry the historical guest pair. A partial
+    # pair or a missing guest without a source lock is always invalid.
+    linked_guest = direct and not any(name.startswith("container-vminit-") for name in assets)
+    if linked_guest:
+        expected = tuple(name for name in expected if not name.startswith("container-vminit-"))
     if tuple(sorted(assets)) != expected:
         raise ReadinessError("Current release does not have the exact asset closure")
     digests: dict[str, str] = {}
@@ -155,7 +160,12 @@ def verify(payload: dict[str, Any], *, repository: str, tag: str, sha: str) -> s
         try:
             helper = runpy.run_path(str(Path(__file__).with_name("runtime_reference.py")))
             runtime = helper["read_runtime"](raw.encode(), digests["stack-refs.json"])
-        except ValueError as error:
+            guest = runpy.run_path(str(Path(__file__).with_name("verify_guest_release.py")))
+            component = json.loads(raw)["components"]["containerization"]
+            pins = guest["component_pins"](component, component["ref"])
+            if not linked_guest and digests[f"container-vminit-current-{sha[:12]}-arm64.oci.tar"] != pins["archiveSHA256"]:
+                raise ValueError("Current guest does not match the source lock")
+        except (ValueError, KeyError, TypeError) as error:
             raise ReadinessError(str(error)) from error
         verify_formula(container_formula, repository=runtime["repository"], tag=runtime["tag"],
                        asset=runtime["asset"], digest=runtime["digest"])
@@ -224,6 +234,8 @@ def same_package(compare: dict[str, Any], previous: str, head: str) -> bool:
         "Tools/release/update-homebrew-container-formula.py",
         "Tools/release/render-homebrew-stack-formulae.sh", "Tools/release/publish-github-release.sh",
         "Tools/release/test_publish_github_release.py", "Tools/release/test_container_stack_release.py",
+        "Tools/release/release-state.py", "Tools/release/test_release_state.py",
+        ".github/workflows/stable-release-gate.yml",
         "Tools/release/verify-current-release-readiness.py",
         "Tools/release/test_verify_current_release_readiness.py", "docs/guides/BUILD.md",
     }

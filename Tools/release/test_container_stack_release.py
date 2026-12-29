@@ -2557,6 +2557,8 @@ github_cli() {{
         self.assertIn("GH_TOKEN: ${{ github.token }}", guest)
         self.assertNotIn("HOMEBREW_TAP_TOKEN", guest)
         self.assertNotIn("/artifacts", guest)
+        self.assertIn("fetch-guest-release.sh", guest)
+        guest += (ROOT / "Tools/release/fetch-guest-release.sh").read_text()
         self.assertIn("verify_guest_release.py", guest)
         self.assertIn("--preflight-release", guest)
         self.assertIn(".head_sha == $ref", guest)
@@ -2980,39 +2982,19 @@ github_cli() {{
             self.assertNotIn("0.14.2 candidate", contents, str(document))
             self.assertNotIn("0.14.2 Current", contents, str(document))
 
-    def test_current_publishes_an_exact_attested_vm_init_authority(self) -> None:
-        workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
-        materialize_start = workflow.index(
-            "- name: Materialize exact Current VM-init authority"
-        )
-        materialize_end = workflow.index(
-            "- name: Set up Go", materialize_start
-        )
-        materialize = workflow[materialize_start:materialize_end]
-        self.assertIn("releases/download/guest-runtime-${CONTAINERIZATION_REF}", materialize)
-        self.assertIn("verify_guest_release.py", materialize)
-        self.assertNotIn("HOMEBREW_TAP_TOKEN", materialize)
-        self.assertNotIn("/actions/artifacts/", materialize)
-        self.assertNotIn("create-vminit-oci-archive.py", materialize)
-        self.assertIn("vminit.oci.tar", materialize)
-        self.assertIn("--expected-digest", materialize)
-        self.assertIn("validate-oci-image-layout.py", materialize)
-        self.assertIn("vminit:container-compose", materialize)
-        self.assertIn(
-            "ghcr.io/stephenlclarke/containerization/vminit:${CONTAINERIZATION_REF}",
-            materialize,
-        )
-        self.assertIn(
-            'asset="container-vminit-current-${PUBLISH_SHA:0:12}-arm64.oci.tar"',
-            materialize,
-        )
-        self.assertIn("Attest exact Current VM-init authority", workflow)
-        self.assertIn("Upload exact Current VM-init workflow artifact", workflow)
-        self.assertIn(
-            '"${{ runner.temp }}/${{ needs.package.outputs.guest }}"', workflow
-        )
-        self.assertIn('--current-asset "${CURRENT_INIT_ASSET}"', workflow)
-        self.assertIn('--current-asset "${CURRENT_INIT_ASSET}.sha256"', workflow)
+    def test_current_verifies_the_producer_without_uploading_a_guest(self) -> None:
+        workflow = PACKAGE_WORKFLOW.read_text()
+        verifier = (ROOT / "Tools/release/fetch-guest-release.sh").read_text()
+        self.assertIn("fetch-guest-release.sh", workflow.split("  package:", 1)[0])
+        for token in ("verify_guest_release.py", "gh attestation verify", "--signer-workflow",
+                      "--deny-self-hosted-runners", "--expected-digest", "validate-oci-image-layout.py",
+                      "vminit:container-compose", "ghcr.io/$repo/vminit:$containerization_ref"):
+            self.assertIn(token, verifier)
+        for token in ("container-vminit-current-", "needs.package.outputs.guest", "CURRENT_INIT_ASSET",
+                      "current-init-image", "Attest exact Current VM-init", "Upload exact Current VM-init"):
+            self.assertNotIn(token, workflow)
+        self.assertIn('files+=("${AUX:?}" "$AUX.sha256")', workflow)
+        self.assertIn('--current-asset "stack-refs.json"', workflow)
 
     def test_stable_controller_resolves_current_vm_init_before_release_work(
         self,
@@ -3205,6 +3187,46 @@ github_cli() {{
             )
             self.assertNotEqual(divergent.returncode, 0)
             self.assertIn("cannot fast-forward", divergent.stderr)
+
+    def test_linked_guest_recovery_uses_verified_cache_and_never_uploads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            compose = root / "container-compose"
+            lock = compose / "Tools/release/stack-refs.json"
+            lock.parent.mkdir(parents=True)
+            ref = "a" * 40
+            cache = root / "cache"
+            cache.mkdir()
+            archive = cache / "vminit.oci.tar"
+            self.create_release_guest_archive(
+                archive, qualified_reference="ghcr.io/stephenlclarke/containerization/vminit:" + ref,
+            )
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            raw = json.dumps({"source": ref, "image": "ghcr.io/stephenlclarke/containerization/vminit@sha256:" + "b"*64,
+                              "build": "https://github.com/stephenlclarke/container-compose/actions/runs/42"})
+            (cache / "guest-runtime.json").write_text(raw)
+            pins = {"manifestSHA256": hashlib.sha256(raw.encode()).hexdigest(), "archiveSHA256": digest}
+            lock.write_text(json.dumps({"components": {"containerization": {
+                "repository": "stephenlclarke/containerization", "ref": ref, "guestRuntime": pins}}}))
+            retained = root / "authorities" / "producer" / digest
+            retained.parent.mkdir(parents=True)
+            cache.rename(retained)
+            setup = "\n".join([
+                f'RELEASE_INIT_AUTHORITY_CACHE_ROOT={shlex.quote(str(root / "authorities"))}',
+                'unset CONTAINER_RUNTIME_INIT_IMAGE_ARCHIVE',
+                'github_cli() { [[ "$1 $2" == "release view" ]] || exit 73; echo stack-refs.json; }',
+                'publish_stable_init_image_asset() { exit 74; }',
+                f'ensure_published_stable_recovery_authority() {{ printf "object\\\\t{digest}\\\\n"; }}',
+                'verify_compose_stable_package() { [[ "$4" == "' + digest + '" ]]; }',
+                'require_stable_init_image_authority_unchanged() { [[ "$3" == "' + digest + '" ]]; }',
+            ])
+            call = 'prepare_stable_init_image_authority; complete_compose_stable_workflow 1.2.3 true ""'
+            good = self.run_release_function(root, call, shell_setup=setup)
+            self.assertEqual(good.returncode, 0, good.stderr)
+            (retained / archive.name).write_bytes(b"damaged")
+            bad = self.run_release_function(root, call, shell_setup=setup)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("SHA-256", bad.stderr)
 
     def test_stable_controller_accepts_only_the_exact_explicit_vm_init(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -3575,11 +3597,9 @@ github_cli() {{
         )
         self.assertIn("bash Tools/release/record-vhs-live-demo.sh", workflow)
         self.assertIn("Validate Current demo init-image authority", workflow)
-        self.assertIn(
-            'init_asset="container-vminit-current-${short_sha}-arm64.oci.tar"',
-            workflow,
-        )
-        self.assertIn('gh attestation verify "${download_root}/${init_asset}"', workflow)
+        self.assertIn("init_asset=vminit.oci.tar", workflow)
+        self.assertIn("fetch-guest-release.sh", workflow)
+        self.assertIn("guestRuntime.archiveSHA256", workflow)
         self.assertIn("attestations: read", workflow)
         self.assertNotIn("CURRENT_DEMO_INIT_IMAGE_ARCHIVE", workflow)
         self.assertIn('"${DEMO_INIT_IMAGE_ARCHIVE}" == /Volumes/*', workflow)
@@ -3602,7 +3622,9 @@ github_cli() {{
         self.assertGreaterEqual(
             workflow.count("bash Tools/release/stop-current-demo-runtime.sh"), 2
         )
-        self.assertGreaterEqual(workflow.count('--repo "${GITHUB_REPOSITORY}"'), 3)
+        self.assertIn('gh release view "${current_tag}" --repo "${GITHUB_REPOSITORY}"', workflow)
+        self.assertIn('cmp Tools/release/stack-refs.json "$download_root/stack-refs.json"', workflow)
+        self.assertIn('actions: read', workflow)
         self.assertIn("if: failure()", workflow)
         self.assertIn("current-demo-diagnostics-", workflow)
 
@@ -10591,6 +10613,7 @@ esac
                         "prepare_stable_init_image_authority() { exit 76; }",
                         "dispatch_compose_stable_tap_repair() { exit 71; }",
                         "dispatch_stable_documentation() { printf 'docs %s\\n' \"$1\"; }",
+                        "github_cli() { printf '%s\\n' container-release-arm64.tar.gz; }",
                         "publish_stable_init_image_asset() { printf 'init %s %s\\n' \"$1\" \"$2\"; }",
                         "verify_compose_stable_package() { printf 'verify %s %s %s %s\\n' \"$1\" \"$2\" \"$3\" \"$4\"; }",
                         "require_stable_init_image_authority_unchanged() { printf 'authority %s %s %s\\n' \"$1\" \"$2\" \"$3\"; }",

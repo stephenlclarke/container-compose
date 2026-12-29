@@ -982,6 +982,11 @@ def render_release_notes(
         if not re.fullmatch(r"homebrew-main-[0-9]+-[0-9a-f]{12}", runtime_tag) or runtime_asset != "container-homebrew-main-release-arm64.tar.gz":
             raise ValueError("invalid Container release link")
         lines.append(f"- [Download the matched Container runtime](https://github.com/stephenlclarke/container/releases/download/{runtime_tag}/{runtime_asset})")
+        guest = stack_refs_for_ref(repo, head_ref).get("containerization")
+        if guest:
+            if guest["repository"] != "stephenlclarke/containerization" or not re.fullmatch(r"[0-9a-f]{40}", guest["ref"]):
+                raise ValueError("invalid VM-init release link")
+            lines.append(f"- [Download the matched VM-init archive](https://github.com/{guest['repository']}/releases/download/guest-runtime-{guest['ref']}/vminit.oci.tar). Verify its SHA-256 against `guestRuntime.archiveSHA256` in `stack-refs.json`.")
     if runtime_asset is not None and runtime_asset_sha is not None:
         lines.extend(
             [

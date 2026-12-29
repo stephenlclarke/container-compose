@@ -536,6 +536,47 @@ verify_published_release() {
   fi
 }
 
+# Transfer at most two files at once. Wait for both children on failure so
+# recovery never races a writer. Only the parent may change draft state.
+transfer_draft_assets() {
+  local operation="$1" pid status asset
+  shift
+  local -a workers=()
+  while (( $# )); do
+    workers=()
+    for asset in "${@:1:2}"; do
+      "$operation" "$asset" &
+      workers+=("$!")
+    done
+    status=0
+    for pid in "${workers[@]}"; do
+      wait "$pid" || status=1
+    done
+    if (( status != 0 )); then
+      printf 'draft transfer failed during %s\n' "$operation" >&2
+      return 1
+    fi
+    shift "${#workers[@]}"
+  done
+}
+
+upload_draft_asset() {
+  "$GH" release upload "$RELEASE_TAG" "$1" --repo "$RELEASE_REPOSITORY"
+}
+
+verify_draft_asset() {
+  local asset="$1" name="${1##*/}" downloaded digest
+  downloaded="$verification/$name"
+  "$GH" release download "$RELEASE_TAG" --repo "$RELEASE_REPOSITORY" \
+    --pattern "$name" --dir "$verification" || return 1
+  digest=$(shasum -a 256 "$asset" | awk '{print $1}') || return 1
+  if [[ ! -f "$downloaded" || -L "$downloaded" || ! "$digest" =~ ^[0-9a-f]{64}$ ||
+        "$(shasum -a 256 "$downloaded" | awk '{print $1}')" != "$digest" ]]; then
+    printf 'release draft asset changed before publication: %s\n' "$name" >&2
+    return 1
+  fi
+}
+
 reconcile_release_draft() {
   local temporary verification final_snapshot remote_names remote_assets
   local expected_names asset name downloaded
@@ -596,27 +637,13 @@ reconcile_release_draft() {
       missing_assets+=("${asset}")
     fi
   done
-  for asset in "${missing_assets[@]}"; do
-    "${GH}" release upload "${RELEASE_TAG}" "${asset}" \
-      --repo "${RELEASE_REPOSITORY}"
-  done
+  transfer_draft_assets upload_draft_asset "${missing_assets[@]}" || return 1
   remote_names="$("${GH}" release view "${RELEASE_TAG}" \
     --repo "${RELEASE_REPOSITORY}" --json assets --jq '.assets[].name')"
   validate_release_draft_asset_names "${remote_names}" "${expected_names}" true
   verification="$(mktemp -d \
     "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-draft-final.XXXXXX")"
-  for asset in "${release_assets[@]}"; do
-    name="$(basename "${asset}")"
-    "${GH}" release download "${RELEASE_TAG}" --repo "${RELEASE_REPOSITORY}" \
-      --pattern "${name}" --dir "${verification}"
-    downloaded="${verification}/${name}"
-    if [[ ! -f "${downloaded}" ]] || \
-      [[ "$(shasum -a 256 "${downloaded}" | awk '{print $1}')" != \
-        "$(shasum -a 256 "${asset}" | awk '{print $1}')" ]]; then
-      printf 'release draft asset changed before publication: %s\n' "${name}" >&2
-      return 1
-    fi
-  done
+  transfer_draft_assets verify_draft_asset "${release_assets[@]}" || return 1
   final_snapshot="$("${GH}" release view "${RELEASE_TAG}" \
     --repo "${RELEASE_REPOSITORY}" --json isDraft,assets)"
   if [[ "$(jq -r '.isDraft' <<<"${final_snapshot}")" != true ]]; then
