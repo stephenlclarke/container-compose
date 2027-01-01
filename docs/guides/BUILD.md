@@ -725,8 +725,14 @@ make release-recovery-plan VERSION=0.15.0
 
 Do not copy, rename, or edit a published GitHub **Current build** prerelease.
 It is an installable view of green `main`, not a stable release candidate asset.
-Promotion verifies the signed Current binaries against the exact stable source
-and packages them with the stable version and release evidence. Current finalization only verifies
+Promotion verifies the signed Current binaries against the exact stable source.
+The signed tag can match the source version or select the next patch of the
+latest stable version. An exact retry also works after publication. The
+promoter checks the original version against the tagged Makefile before it
+sets the version, branch and lane in the packaged `build-info.json`.
+The signed executables and dependency pins stay unchanged.
+
+Current finalization only verifies
 the already-published exact-SHA closure after the matching Homebrew formulae
 update. A failed publication leaves the prior formula-selected Current release
 available and the candidate draft or immutable release recoverable by identity.

@@ -826,10 +826,6 @@ jobs:
                 printf 'Stable release tags must be bare semver: %s\n' "${PUBLISH_REF_NAME}" >&2
                 exit 1
               fi
-              if [[ "${compose_version}" != "${PUBLISH_REF_NAME}" ]]; then
-                printf 'COMPOSE_VERSION %s does not match stable tag %s\n' "${compose_version}" "${PUBLISH_REF_NAME}" >&2
-                exit 1
-              fi
               latest_response="$(mktemp)"
               if gh api --include \
                 "repos/${GITHUB_REPOSITORY}/releases/latest" \
@@ -843,6 +839,15 @@ jobs:
                 exit 1
               fi
               rm "${latest_response}"
+              if [[ "$compose_version" != "$PUBLISH_REF_NAME" ]]; then
+                python3 ../release-tools/Tools/release/promote-current-plugin.py --check-version \
+                  "$compose_version" "$PUBLISH_REF_NAME"
+                if [[ "$latest_stable" != "$compose_version" && "$latest_stable" != "$PUBLISH_REF_NAME" ]]; then
+                  echo "Patch promotion requires the latest stable base or an exact release retry." >&2
+                  exit 1
+                fi
+                compose_version="$PUBLISH_REF_NAME"
+              fi
               promote_default_lane="$(
                 python3 - "${PUBLISH_REF_NAME}" "${latest_stable}" <<'PY'
           import re
@@ -1439,8 +1444,9 @@ jobs:
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/prebuilt-binaries.yml" \
             --source-ref refs/heads/main --source-digest "$PUBLISH_SHA" --deny-self-hosted-runners
           Tools/release/verify-developer-id-archive.sh "$archive"
-          python3 Tools/release/promote-current-plugin.py "$archive" "$RUNNER_TEMP/$ASSET" \
-            "$RELEASE_VERSION" "$PUBLISH_SHA" Tools/release/stack-refs.json
+          source_version="$(sed -n 's/^COMPOSE_VERSION ?= //p' Makefile)"
+          python3 ../release-tools/Tools/release/promote-current-plugin.py "$archive" "$RUNNER_TEMP/$ASSET" \
+            "$RELEASE_VERSION" "$PUBLISH_SHA" Tools/release/stack-refs.json "$source_version"
           python3 Tools/release/write-sha256-sidecar.py "$RUNNER_TEMP/$ASSET"
 
       - name: Verify Developer ID signed release archives
@@ -2199,11 +2205,8 @@ jobs:
             exit 1
           fi
           compose_version="$(sed -n 's/^COMPOSE_VERSION ?= //p' Makefile | head -n 1)"
-          if [[ "${compose_version}" != "${PUBLISH_REF_NAME}" ]]; then
-            printf 'COMPOSE_VERSION %s does not match stable tag %s\n' \
-              "${compose_version}" "${PUBLISH_REF_NAME}" >&2
-            exit 1
-          fi
+          python3 ../release-tools/Tools/release/promote-current-plugin.py --check-version \
+            "$compose_version" "$PUBLISH_REF_NAME"
 
       - name: Require the hosted release authority
         env:

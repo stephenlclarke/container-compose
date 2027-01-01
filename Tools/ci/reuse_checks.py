@@ -263,6 +263,7 @@ def changed_paths(base, sha):
 # These exact paths distribute or inspect finished archives. Neither Swift
 # profile executes them. Changes still require source and tooling checks.
 DISTRIBUTION_ONLY = {
+    b"Tools/release/promote-current-plugin.py",
     b"Tools/release/commit-homebrew.py",
     b"Tools/release/verify-release-inputs.sh",
     b"Tools/release/verify-developer-id-archive.sh",
