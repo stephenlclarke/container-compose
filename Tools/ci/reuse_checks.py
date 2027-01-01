@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 ##===----------------------------------------------------------------------===##
-## Copyright © 2026 container-compose project authors.
+## Copyright © 2026-2027 container-compose project authors.
 ##
 ## Licensed under the Apache License, Version 2.0 (the "License");
 ## you may not use this file except in compliance with the License.

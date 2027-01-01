@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 ##===----------------------------------------------------------------------===##
-## Copyright © 2026 container-compose project authors.
+## Copyright © 2026-2027 container-compose project authors.
 ##
 ## Licensed under the Apache License, Version 2.0 (the "License");
 ## you may not use this file except in compliance with the License.
@@ -21,11 +21,64 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 from pathlib import Path
 
 
 REPOSITORY = "stephenlclarke/containerization"
 BUILD_REPOSITORIES = (REPOSITORY, "stephenlclarke/container-compose")
+
+
+# The main push for #124 happened while Actions was disabled. Only this immutable
+# publication has separate Linux validation and MBP publication receipts.
+RECOVERY_SOURCE = "ce289378e8f743d79e25014de192c3f0b3a659e5"
+RECOVERY_COMMIT = "35d4e6c2555725a9aebef5f8cfe7df9ed1a72540"
+RECOVERY_RUN = 53171532796
+LINUX_RUN = 53168052273
+
+
+def github(path: str) -> dict:
+    return json.loads(subprocess.check_output(["gh", "api", f"repos/{REPOSITORY}/{path}"]))
+
+
+def checked_job(run_id: int, head: str, branch: str, workflow: str, name: str) -> dict:
+    run = github(f"actions/runs/{run_id}")
+    expected = {
+        "id": run_id, "run_attempt": 1, "event": "push", "head_sha": head,
+        "head_branch": branch, "path": f".github/workflows/{workflow}.yml",
+        "status": "completed", "conclusion": "success",
+    }
+    if (any(run[key] != value for key, value in expected.items())
+            or run["head_repository"]["full_name"] != REPOSITORY
+            or run["repository"]["full_name"] != REPOSITORY
+            or run["actor"]["login"] != REPOSITORY.split("/")[0]
+            or run["triggering_actor"]["login"] != run["actor"]["login"]):
+        raise ValueError(f"unexpected guest workflow run {run_id}")
+    jobs = github(f"actions/runs/{run_id}/attempts/1/jobs")["jobs"]
+    job, = [job for job in jobs if job["name"] == name and job["conclusion"] == "success"]
+    return job
+
+
+def verify_recovery(ref: str, pins: dict) -> None:
+    if (ref != RECOVERY_SOURCE
+            or pins["manifestSHA256"] != "7fa5f62b37634ddcf78fbfc79d96423612f6d2bd9ba42f9054bd851ee7bf1313"
+            or pins["archiveSHA256"] != "1f816d62fb485ce4b7ce17df2356fd444b1e620f424a77cce232538fdb7e58d1"):
+        raise ValueError("guest differs from the retained MBP publication")
+    commit = github(f"commits/{RECOVERY_COMMIT}")
+    if (commit["sha"] != RECOVERY_COMMIT or not commit["commit"]["verification"]["verified"]
+            or [p["sha"] for p in commit["parents"]] != [ref]
+            or [f["filename"] for f in commit["files"]] != [".github/workflows/publish-retained.yml"]):
+        raise ValueError("invalid signed guest publication commit")
+    linux = checked_job(LINUX_RUN, ref, "release/validate-main-ce289378", "linux-build", "Linux compile check")
+    required = {"Build vminitd (musl)", "Run unit tests", "Test ContainerizationCore"}
+    if not required.issubset(step["name"] for step in linux["steps"] if step["conclusion"] == "success"):
+        raise ValueError("missing Linux guest validation")
+    job = checked_job(RECOVERY_RUN, RECOVERY_COMMIT, "ci/publish-guest-ce289378", "publish-retained", "publish")
+    if job["runner_name"] != "guest-mbp-ce289378" or not any(
+        step["name"] == "Verify retained MBP guest and publish its exact index" and step["conclusion"] == "success"
+        for step in job["steps"]
+    ):
+        raise ValueError("missing MBP guest verification")
 
 
 def file_digest(path: Path) -> str:
@@ -103,7 +156,11 @@ def preflight(stack_refs: Path, ref: str, directory: Path, metadata: Path) -> st
             raise ValueError(f"incomplete published {name}")
         if pinned is not None and asset["digest"] != f"sha256:{pinned}":
             raise ValueError(f"published {name} does not match its reviewed SHA-256")
-    return verified_manifest_run(directory, ref, pins)
+    run = verified_manifest_run(directory, ref, pins)
+    if run == str(RECOVERY_RUN):
+        verify_recovery(ref, pins)
+        return "verified-mbp-recovery"
+    return run
 
 
 if __name__ == "__main__":

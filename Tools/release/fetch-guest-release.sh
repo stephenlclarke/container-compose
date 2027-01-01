@@ -62,6 +62,9 @@ if [[ "$producer" == stephenlclarke/container-compose ]]; then
   gh attestation verify "$authority_root/guest-runtime.json" --repo "$producer" \
     --signer-workflow "$workflow" --source-ref refs/heads/main --source-digest "$control_sha" \
     --deny-self-hosted-runners
+elif [[ "$run_id" == verified-mbp-recovery ]]; then
+  # The metadata preflight checks the signed recovery, Linux and MBP receipts.
+  [[ "$producer" == "$repo" && "$containerization_ref" == ce289378e8f743d79e25014de192c3f0b3a659e5 ]]
 else
   gh api "repos/$repo/actions/runs/$run_id" | jq -e --arg ref "$containerization_ref" --arg repo "$repo" '
     .head_sha == $ref and .head_repository.full_name == $repo and .head_branch == "main" and

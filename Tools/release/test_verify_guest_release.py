@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 ##===----------------------------------------------------------------------===##
-## Copyright © 2026 container-compose project authors.
+## Copyright © 2026-2027 container-compose project authors.
 ##
 ## Licensed under the Apache License, Version 2.0 (the "License");
 ## you may not use this file except in compliance with the License.
@@ -20,6 +20,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from Tools.release import verify_guest_release as guest
 
 from Tools.release.verify_guest_release import preflight, verify
 
@@ -112,3 +115,59 @@ class GuestReleaseTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify(self.stack, self.ref, self.root)
                 self.manifest[field] = original
+
+
+class RetainedGuestTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.pins = {
+            "manifestSHA256": "7fa5f62b37634ddcf78fbfc79d96423612f6d2bd9ba42f9054bd851ee7bf1313",
+            "archiveSHA256": "1f816d62fb485ce4b7ce17df2356fd444b1e620f424a77cce232538fdb7e58d1",
+        }
+        self.commit = {
+            "sha": guest.RECOVERY_COMMIT, "commit": {"verification": {"verified": True}},
+            "parents": [{"sha": guest.RECOVERY_SOURCE}],
+            "files": [{"filename": ".github/workflows/publish-retained.yml"}],
+        }
+        self.records = {f"commits/{guest.RECOVERY_COMMIT}": self.commit}
+        self.linux = self.receipt(
+            guest.LINUX_RUN, guest.RECOVERY_SOURCE, "release/validate-main-ce289378", "linux-build",
+            "Linux compile check", ["Build vminitd (musl)", "Run unit tests", "Test ContainerizationCore"],
+        )
+        self.mbp = self.receipt(
+            guest.RECOVERY_RUN, guest.RECOVERY_COMMIT, "ci/publish-guest-ce289378", "publish-retained",
+            "publish", ["Verify retained MBP guest and publish its exact index"],
+        )
+        self.mbp["runner_name"] = "guest-mbp-ce289378"
+        mock = patch.object(guest, "github", side_effect=self.records.__getitem__)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def receipt(self, run, head, branch, workflow, name, steps):
+        path = f"actions/runs/{run}"
+        self.records[path] = {
+            "id": run, "head_sha": head, "head_branch": branch, "event": "push", "run_attempt": 1,
+            "status": "completed", "conclusion": "success", "path": f".github/workflows/{workflow}.yml",
+            "repository": {"full_name": guest.REPOSITORY}, "head_repository": {"full_name": guest.REPOSITORY},
+            "actor": {"login": "stephenlclarke"}, "triggering_actor": {"login": "stephenlclarke"},
+        }
+        job = {"name": name, "conclusion": "success",
+               "steps": [{"name": step, "conclusion": "success"} for step in steps]}
+        self.records[f"{path}/attempts/1/jobs"] = {"jobs": [job]}
+        return job
+
+    def test_recovery_requires_exact_assets_signed_parent_and_both_runs(self):
+        guest.verify_recovery(guest.RECOVERY_SOURCE, self.pins)
+        for record, key, bad in (
+            (self.pins, "archiveSHA256", "f" * 64),
+            (self.pins, "manifestSHA256", "a" * 64),
+            (self.commit["commit"]["verification"], "verified", False),
+            (self.commit, "parents", []),
+            (self.commit, "files", []),
+            (self.records[f"actions/runs/{guest.RECOVERY_RUN}"], "run_attempt", 2),
+            (self.records[f"actions/runs/{guest.LINUX_RUN}"], "head_sha", "a" * 40),
+            (self.linux["steps"][1], "conclusion", "skipped"),
+            (self.mbp, "runner_name", "other"),
+            (self.mbp, "conclusion", "failure"),
+        ):
+            with self.subTest(key=key), patch.dict(record, {key: bad}), self.assertRaises(ValueError):
+                guest.verify_recovery(guest.RECOVERY_SOURCE, self.pins)

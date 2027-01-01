@@ -1,6 +1,6 @@
 // swift-tools-version: 6.2
 //===----------------------------------------------------------------------===//
-// Copyright © 2026 container-compose project authors.
+// Copyright © 2026-2027 container-compose project authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -40,7 +40,7 @@ let containerDependency: Package.Dependency = {
     return enhancedRuntime
         ? .package(
             url: "https://github.com/stephenlclarke/container.git",
-            revision: "7e878c6c25e1313e9f3b4b5b742f7d4cefcdc486",
+            revision: "b9ab00387ba9973979d55db6b3258482b8b0ad6f",
         )
         : .package(url: "https://github.com/apple/container.git", exact: "1.4.1")
 }()
@@ -54,7 +54,7 @@ let containerizationDependency: Package.Dependency = {
     return enhancedRuntime
         ? .package(
             url: "https://github.com/stephenlclarke/containerization.git",
-            revision: "47e43a65a869e4c125d290f68db6213b6c01b54d",
+            revision: "ce289378e8f743d79e25014de192c3f0b3a659e5",
         )
         : .package(url: "https://github.com/apple/containerization.git", exact: "0.45.0")
 }()
