@@ -840,12 +840,9 @@ jobs:
               fi
               rm "${latest_response}"
               if [[ "$compose_version" != "$PUBLISH_REF_NAME" ]]; then
-                python3 ../release-tools/Tools/release/promote-current-plugin.py --check-version \
-                  "$compose_version" "$PUBLISH_REF_NAME"
-                if [[ "$latest_stable" != "$compose_version" && "$latest_stable" != "$PUBLISH_REF_NAME" ]]; then
-                  echo "Patch promotion requires the latest stable base or an exact release retry." >&2
-                  exit 1
-                fi
+                base="$(python3 ../release-tools/Tools/release/promote-current-plugin.py --check-version \
+                  "$compose_version" "$PUBLISH_REF_NAME" "$latest_stable" "$PUBLISH_SHA")"
+                echo "patch_base=$base" >> "$GITHUB_OUTPUT"
                 compose_version="$PUBLISH_REF_NAME"
               fi
               promote_default_lane="$(
@@ -1428,6 +1425,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
           RELEASE_VERSION: ${{ needs.resolve-publish-context.outputs.ref_name }}
+          PATCH_BASE: ${{ steps.lane.outputs.patch_base }}
           ASSET: ${{ steps.lane.outputs.asset }}
         shell: bash
         run: |
@@ -1446,7 +1444,7 @@ jobs:
           Tools/release/verify-developer-id-archive.sh "$archive"
           source_version="$(sed -n 's/^COMPOSE_VERSION ?= //p' Makefile)"
           python3 ../release-tools/Tools/release/promote-current-plugin.py "$archive" "$RUNNER_TEMP/$ASSET" \
-            "$RELEASE_VERSION" "$PUBLISH_SHA" Tools/release/stack-refs.json "$source_version"
+            "$RELEASE_VERSION" "$PUBLISH_SHA" Tools/release/stack-refs.json "$source_version" "$PATCH_BASE"
           python3 Tools/release/write-sha256-sidecar.py "$RUNNER_TEMP/$ASSET"
 
       - name: Verify Developer ID signed release archives
@@ -2224,6 +2222,8 @@ jobs:
 
       - name: Validate published stable source
         env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
           PUBLISH_REF_NAME: ${{ needs.resolve-publish-context.outputs.ref_name }}
         shell: bash
         working-directory: container-compose
@@ -2235,7 +2235,7 @@ jobs:
           fi
           compose_version="$(sed -n 's/^COMPOSE_VERSION ?= //p' Makefile | head -n 1)"
           python3 ../release-tools/Tools/release/promote-current-plugin.py --check-version \
-            "$compose_version" "$PUBLISH_REF_NAME"
+            "$compose_version" "$PUBLISH_REF_NAME" "$PUBLISH_REF_NAME" "$PUBLISH_SHA"
 
       - name: Require the hosted release authority
         env:
