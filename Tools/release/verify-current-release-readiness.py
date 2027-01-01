@@ -235,6 +235,7 @@ def same_package(compare: dict[str, Any], previous: str, head: str) -> bool:
         "Tools/release/update-homebrew-formula.py",
         "Tools/release/update-homebrew-container-formula.py",
         "Tools/release/render-homebrew-stack-formulae.sh", "Tools/release/publish-github-release.sh",
+        "Tools/release/test_publish_github_release.sh",
         "Tools/release/test_publish_github_release.py", "Tools/release/test_container_stack_release.py",
         "Tools/release/release-state.py", "Tools/release/test_release_state.py",
         ".github/workflows/stable-release-gate.yml",
@@ -286,7 +287,11 @@ def reusable_current(repository: str, head: str) -> str:
         # The stable tag, promotion and tap repair steps changed together.
         # Pin both complete workflows so no extra edit can use this transition.
         stable_only = (hashlib.sha256(before.encode()).hexdigest() == "3a884a26b89628026e676feaeac0f79017177766b70cf3127eadc9f641c35547"
-                       and hashlib.sha256(after.encode()).hexdigest() == "04530662d6fd5617132d3abfabd7952b122fac828318aa8a44891cfaa11de6ad")
+                       and hashlib.sha256(after.encode()).hexdigest() in {
+                           "04530662d6fd5617132d3abfabd7952b122fac828318aa8a44891cfaa11de6ad",
+                           # Isolate the credential for stable publication.
+                           "7533715bdfb9aa6bb4bd30508f5f38c289d08f6423ba5cd7880e272cbf4fe4fe",
+                       })
         if not stable_only and (before.count(boundary) != 1 or after.count(boundary) != 1
                 or after.partition(boundary)[2] not in (before.partition(boundary)[2], updated.partition(boundary)[2])):
             return ""

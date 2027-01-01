@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #===----------------------------------------------------------------------===#
-# Copyright © 2026 container-compose project authors.
+# Copyright © 2026-2027 container-compose project authors.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -93,6 +93,18 @@ release_state() {
     return 0
   fi
   if [[ "${output}" == *"HTTP 404"* ]]; then
+    # The tag endpoint can return 404 for a private draft. Never create a
+    # second stable draft or guess which one to publish on a retry.
+    if [[ "$PUBLISH_REF_TYPE" == tag ]]; then
+      "$GH" api "repos/$RELEASE_REPOSITORY/releases?per_page=100" --paginate --slurp |
+        jq -er --arg tag "$RELEASE_TAG" --arg target "$PUBLISH_SHA" '
+          [ .[][] | select(.tag_name == $tag) ] |
+          if length == 0 then "missing"
+          elif length != 1 or .[0].draft != true or .[0].target_commitish != $target
+          then error("ambiguous or conflicting stable release for " + $tag)
+          else "draft" end'
+      return
+    fi
     printf 'missing\n'
     return 0
   fi
