@@ -23,6 +23,7 @@ import runpy
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 module = runpy.run_path(str(Path(__file__).with_name("promote-current-plugin.py")))
@@ -74,6 +75,40 @@ class PromotionTests(unittest.TestCase):
             for name, data in self.files.items():
                 self.assertEqual(archive.extractfile(name).read(), data)
                 self.assertEqual(archive.getmember(name).mode, 0o755)
+
+    def test_consecutive_promotion_requires_immutable_signed_base(self):
+        self.package()
+        revision = self.info["commit"]
+        release = dict(tag_name="0.16.2", immutable=True, draft=False, prerelease=False,
+                       target_commitish=revision)
+        obj = dict(object=dict(type="tag", sha="b" * 40))
+        signed = dict(tag="0.16.2", verification=dict(verified=True),
+                      object=dict(type="commit", sha=revision))
+        resolve = module["verified_base"]
+
+        def verify(records, target="0.16.3"):
+            with patch.dict(resolve.__globals__, github=Mock(side_effect=records)):
+                return resolve("0.16.1", target, "0.16.2", revision)
+
+        with self.assertRaises(ValueError):
+            resolve("0.16.1", "0.16.2", "", revision)
+        base = verify([release, obj, signed])
+        self.assertEqual(verify([release, obj, signed], "0.16.2"), base)
+        promote(self.source, self.target, "0.16.3", revision, self.refs, "0.16.1", base)
+        with tarfile.open(self.target) as archive:
+            self.assertEqual(json.load(archive.extractfile(INFO))["version"], "0.16.3")
+            for name, data in self.files.items():
+                self.assertEqual(archive.extractfile(name).read(), data)
+        for records in ([dict(release, immutable=False)], [dict(release, draft=True)],
+                        [dict(release, prerelease=True)], [dict(release, target_commitish="c" * 40)],
+                        [release, dict(object=dict(type="commit"))],
+                        [release, obj, dict(signed, verification=dict(verified=False))],
+                        [release, obj, dict(signed, object=dict(type="commit", sha="d" * 40))]):
+            with self.subTest(records=records), self.assertRaises(ValueError):
+                verify(records)
+        for target in ("0.16.4", "0.17.0", "0.16.1"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                verify([], target)
 
     def test_reject_wrong_base_or_patch_jump(self):
         self.package()

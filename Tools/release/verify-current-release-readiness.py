@@ -291,6 +291,8 @@ def reusable_current(repository: str, head: str) -> str:
                            "04530662d6fd5617132d3abfabd7952b122fac828318aa8a44891cfaa11de6ad",
                            # Isolate the credential for stable publication.
                            "7533715bdfb9aa6bb4bd30508f5f38c289d08f6423ba5cd7880e272cbf4fe4fe",
+                           # Verify consecutive signed patch promotions.
+                           "707f6f7a3007502127ba0b4fb9151cf4856347a100600be74c3736d4db0040a5",
                        })
         if not stable_only and (before.count(boundary) != 1 or after.count(boundary) != 1
                 or after.partition(boundary)[2] not in (before.partition(boundary)[2], updated.partition(boundary)[2])):

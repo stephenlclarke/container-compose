@@ -736,7 +736,10 @@ Do not copy, rename, or edit a published GitHub **Current build** prerelease.
 It is an installable view of green `main`, not a stable release candidate asset.
 Promotion verifies the signed Current binaries against the exact stable source.
 The signed tag can match the source version or select the next patch of the
-latest stable version. An exact retry also works after publication. The
+latest stable version. For consecutive patches from one Current package,
+the latest stable release must be immutable. Its verified tag and release
+target must match the original Current commit. The workflow rejects a gap
+in patch numbers. An exact retry also works after publication. The
 promoter checks the original version against the tagged Makefile before it
 sets the version, branch and lane in the packaged `build-info.json`.
 The signed executables and dependency pins stay unchanged.
