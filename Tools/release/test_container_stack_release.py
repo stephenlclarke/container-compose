@@ -151,7 +151,7 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
             stage.index('sha256="$(shasum -a 256'),
         )
         self.assertIn(
-            'retained_complete_manifest="${retained_root}/release/releases/'
+            'test -s "${retained_root}/release/releases/'
             '${COMPOSE_VERSION}/assets.json"',
             workflow,
         )
@@ -159,6 +159,23 @@ class ContainerStackReleasePolicyTests(unittest.TestCase):
             'retained_complete_manifest="${retained_root}/release/manifests/',
             workflow,
         )
+
+    def test_stable_write_credential_is_isolated_from_current_and_note_generation(self) -> None:
+        workflow = PACKAGE_WORKFLOW.read_text(encoding="utf-8")
+        before, tail = workflow.split("      - name: Publish verified stable release\n")
+        publish, after = tail.split("      - name: Checkout Homebrew tap\n", 1)
+        secret = "secrets.CONTAINER_FAMILY_RELEASE_TOKEN"
+        self.assertNotIn(secret, before + after)
+        self.assertIn("GH_TOKEN: ${{ " + secret + " }}", publish)
+        self.assertIn("needs.resolve-publish-context.outputs.ref_type == 'tag'", publish)
+        self.assertIn("GH_TOKEN:?", publish)
+        self.assertIn('GITHUB_REF_PROTECTED', publish)
+        self.assertIn('RELEASE_RETAINED_COMPLETE_MANIFEST=', publish)
+        self.assertIn('publish-github-release.sh', publish)
+        self.assertNotIn("github.token", publish)
+        stage = before.split("- name: Stage release assets and notes")[1]
+        self.assertIn("GH_TOKEN: ${{ github.token }}", stage)
+        self.assertLess(stage.index('if [[ "$PUBLISH_REF_TYPE" == tag ]]'), stage.index("publish-github-release.sh"))
 
     def test_stable_tags_are_signed_and_verified_by_github(self) -> None:
         self.assertIn('tag -s "${version}" main', self.script)
@@ -4173,7 +4190,7 @@ formula_digest="sha256:${DIGEST}"
         self.assertIn('printf \'publish=%s\\n\' "${publish}" >> "$GITHUB_OUTPUT"', freshness)
         self.assertEqual(
             workflow.count("steps.current-freshness.outputs.publish == 'true'"),
-            9,
+            10,
         )
 
     def test_package_publication_closes_exact_inputs_and_outputs(self) -> None:

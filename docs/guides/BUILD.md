@@ -723,6 +723,15 @@ make release-recovery-plan VERSION=0.15.0
 
 ### Promote The Current Build
 
+The protected main workflow uses the built-in Actions token for Current
+and for preparing release notes. The stable publisher alone uses the existing
+`CONTAINER_FAMILY_RELEASE_TOKEN` secret to create, resume and publish the
+verified draft. Keep this credential valid for the repository owner with
+write access to contents and workflows so it can target a signed commit
+whose workflow files differ from main. A missing credential stops publication.
+Retry the failed job after restoring access. The publisher checks for a
+private draft with the same tag and commit before creating one.
+
 Do not copy, rename, or edit a published GitHub **Current build** prerelease.
 It is an installable view of green `main`, not a stable release candidate asset.
 Promotion verifies the signed Current binaries against the exact stable source.

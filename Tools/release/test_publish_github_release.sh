@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #===----------------------------------------------------------------------===#
-# Copyright © 2026 container-compose project authors.
+# Copyright © 2026-2027 container-compose project authors.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -57,6 +57,11 @@ if [[ "$1" == "api" ]]; then
   fi
   if [[ "$2" == */releases/latest ]]; then
     printf '%s\n' "${MOCK_LATEST_TAG:-1.2.3}"
+    exit 0
+  fi
+  if [[ "$2" == */releases\?per_page=100 ]]; then
+    [[ "$*" == *"--paginate --slurp"* ]] || exit 1
+    printf '%s\n' "${MOCK_RELEASE_PAGES:-[[]]}"
     exit 0
   fi
   case "${MOCK_RELEASE_STATE}" in
@@ -337,6 +342,19 @@ fi
 : > "${asset}"
 : > "${checksum}"
 : > "${notes}"
+
+hidden='{"tag_name":"1.2.3","draft":true,"target_commitish":"0123456789012345678901234567890123456789"}'
+hidden_calls="$temporary_directory/hidden.calls"
+MOCK_RELEASE_PAGES="[[],[$hidden]]" run_publisher tag missing "$hidden_calls"
+grep -Fq 'release edit 1.2.3' "$hidden_calls"
+if grep -Fq 'release create' "$hidden_calls"; then exit 1; fi
+for pages in "[[$hidden],[$hidden]]" "[[${hidden/012345/abcdef}]]" "invalid"; do
+  if MOCK_RELEASE_PAGES="$pages" run_publisher tag missing "$temporary_directory/conflict.calls"; then
+    echo "Ambiguous or unreadable draft list accepted" >&2
+    exit 1
+  fi
+  [[ ! -s "$temporary_directory/conflict.calls" ]] || exit 1
+done
 
 stable_create_calls="${temporary_directory}/stable-create.calls"
 run_publisher tag missing "${stable_create_calls}"

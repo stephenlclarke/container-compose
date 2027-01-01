@@ -1859,16 +1859,15 @@ jobs:
               --asset "${{ runner.temp }}/${{ needs.package.outputs.authority }}" \
               --asset "${{ runner.temp }}/${{ needs.package.outputs.authority }}.sha256" \
               --asset "${highlights}" --asset "${quality_snapshot_svg}"
-            retained_complete_manifest="${retained_root}/release/releases/${COMPOSE_VERSION}/assets.json"
+            test -s "${retained_root}/release/releases/${COMPOSE_VERSION}/assets.json"
           fi
 
-          release_mutable="false"
-          release_phase="publish"
-          if [[ "${PUBLISH_REF_TYPE}" == "branch" ]]; then
-            release_mutable="true"
-            release_phase="stage"
+          # Keep the release credential out of metadata generation and Current.
+          if [[ "$PUBLISH_REF_TYPE" == tag ]]; then
+            exit 0
           fi
-
+          release_mutable="true"
+          release_phase="stage"
           RELEASE_REPOSITORY="${GITHUB_REPOSITORY}" \
             RELEASE_TAG="${RELEASE_TAG}" \
             RELEASE_TITLE="${RELEASE_TITLE}" \
@@ -1883,7 +1882,37 @@ jobs:
             PUBLISH_SHA="${PUBLISH_SHA}" \
             RELEASE_ASSET_PATH="${RUNNER_TEMP}/${ASSET}" \
             RELEASE_CHECKSUM_PATH="${RUNNER_TEMP}/${ASSET}.sha256" \
-            RELEASE_RETAINED_COMPLETE_MANIFEST="${retained_complete_manifest:-}" \
+            ../release-tools/Tools/release/publish-github-release.sh
+
+      - name: Publish verified stable release
+        if: steps.current-freshness.outputs.publish == 'true' && needs.resolve-publish-context.outputs.ref_type == 'tag'
+        working-directory: container-compose
+        env:
+          GH_TOKEN: ${{ secrets.CONTAINER_FAMILY_RELEASE_TOKEN }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.package.outputs.release_tag }}
+          RELEASE_TITLE: ${{ needs.package.outputs.release_title }}
+          RELEASE_LATEST: ${{ needs.package.outputs.release_latest }}
+          RELEASE_PRERELEASE: ${{ needs.package.outputs.release_prerelease }}
+          PUBLISH_REF_TYPE: ${{ needs.resolve-publish-context.outputs.ref_type }}
+          PUBLISH_SHA: ${{ needs.resolve-publish-context.outputs.sha }}
+          ASSET: ${{ needs.package.outputs.plugin }}
+          HIGHLIGHTS_ASSET: ${{ needs.package.outputs.highlights_asset }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?CONTAINER_FAMILY_RELEASE_TOKEN is required for stable publication}"
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_PROTECTED" == true ]]
+          [[ "$RELEASE_REPOSITORY" == stephenlclarke/container-compose && "$PUBLISH_REF_TYPE" == tag ]]
+          [[ "$RELEASE_TAG" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ && "$RELEASE_PRERELEASE" == false ]]
+          [[ "$(gh api user --jq .login)" == stephenlclarke ]]
+          [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$PUBLISH_SHA" ]]
+          RELEASE_NOTES_FILE="$RUNNER_TEMP/release-notes.md" \
+            RELEASE_HIGHLIGHTS_PATH="$RUNNER_TEMP/$HIGHLIGHTS_ASSET" \
+            RELEASE_EXTRA_ASSETS_FILE="$RUNNER_TEMP/release-extra-assets" \
+            RELEASE_ASSET_PATH="$RUNNER_TEMP/$ASSET" \
+            RELEASE_CHECKSUM_PATH="$RUNNER_TEMP/$ASSET.sha256" \
+            RELEASE_RETAINED_COMPLETE_MANIFEST="$CONTAINER_FAMILY_RETAINED_ROOT/release/releases/$RELEASE_TAG/assets.json" \
             ../release-tools/Tools/release/publish-github-release.sh
 
       - name: Checkout Homebrew tap
