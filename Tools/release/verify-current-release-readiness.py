@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from pathlib import Path
 import runpy
 from datetime import datetime
@@ -226,6 +227,7 @@ def same_package(compare: dict[str, Any], previous: str, head: str) -> bool:
         "Tools/ci/test_family_checks.py", "Tools/ci/test_reuse_checks.py",
         # Notes are rendered after signing. Keep the previous public tag and
         # its notes unchanged until a new product or packaging input changes.
+        "Tools/release/promote-current-plugin.py", "Tools/release/test_promote_current_plugin.py",
         "Tools/release/release-notes.py", "Tools/release/test_release_notes.py",
         "Tools/release/container-compose.rb.in",
         "Tools/release/test_update_homebrew_formula.py",
@@ -281,7 +283,11 @@ def reusable_current(repository: str, head: str) -> str:
         transport = "\n      - name: Download only this run's sealed packages\n        uses: actions/download-artifact@"
         updated = before.replace(transport + "37930b1c2abaa49bbe596cd826c3c89aef350131 # v7\n",
                                 transport + "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n")
-        if (before.count(boundary) != 1 or after.count(boundary) != 1
+        # The stable tag, promotion and tap repair steps changed together.
+        # Pin both complete workflows so no extra edit can use this transition.
+        stable_only = (hashlib.sha256(before.encode()).hexdigest() == "3a884a26b89628026e676feaeac0f79017177766b70cf3127eadc9f641c35547"
+                       and hashlib.sha256(after.encode()).hexdigest() == "04530662d6fd5617132d3abfabd7952b122fac828318aa8a44891cfaa11de6ad")
+        if not stable_only and (before.count(boundary) != 1 or after.count(boundary) != 1
                 or after.partition(boundary)[2] not in (before.partition(boundary)[2], updated.partition(boundary)[2])):
             return ""
     tag = f"current-{previous}"

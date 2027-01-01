@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 ##===----------------------------------------------------------------------===##
-## Copyright © 2026 container-compose project authors.
+## Copyright © 2026-2027 container-compose project authors.
 ##
 ## Licensed under the Apache License, Version 2.0 (the "License");
 ## you may not use this file except in compliance with the License.
@@ -51,8 +51,8 @@ class PromotionTests(unittest.TestCase):
                 item.size = len(data)
                 archive.addfile(item, io.BytesIO(data))
 
-    def run_promotion(self):
-        promote(self.source, self.target, "0.16.1", "a" * 40, self.refs)
+    def run_promotion(self, version="0.16.1"):
+        promote(self.source, self.target, version, "a" * 40, self.refs, "0.16.1")
 
     def test_only_channel_metadata_changes(self):
         self.package()
@@ -64,6 +64,28 @@ class PromotionTests(unittest.TestCase):
             self.assertEqual(json.load(archive.extractfile(INFO)), dict(self.info, branch="0.16.1", lane="stable"))
         with self.assertRaises(FileExistsError):
             self.run_promotion()
+
+    def test_next_patch_retains_signed_members_and_pins(self):
+        self.package()
+        self.run_promotion("0.16.2")
+        with tarfile.open(self.target) as archive:
+            expected = dict(self.info, version="0.16.2", branch="0.16.2", lane="stable")
+            self.assertEqual(json.load(archive.extractfile(INFO)), expected)
+            for name, data in self.files.items():
+                self.assertEqual(archive.extractfile(name).read(), data)
+                self.assertEqual(archive.getmember(name).mode, 0o755)
+
+    def test_reject_wrong_base_or_patch_jump(self):
+        self.package()
+        for version in ("0.16.0", "0.16.3", "0.17.0", "0.16.2-rc"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                self.run_promotion(version)
+            self.assertFalse(self.target.exists())
+        self.info["version"] = "0.16.2"
+        self.package()
+        with self.assertRaisesRegex(ValueError, "version"):
+            self.run_promotion("0.16.2")
+        self.assertFalse(self.target.exists())
 
     def test_stale_sources_fail_before_output(self):
         for key in self.info:
